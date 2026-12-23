@@ -41,18 +41,13 @@ func (b *LocalBackend) lookupPeerByIP(ip netip.Addr) (key.NodePublic, bool) {
 	return key.NodePublic{}, false
 }
 
-// peerConfig returns the prefixes from which the peer with the
-// given public key is currently allowed to originate traffic, or
-// ok=false if the peer is unknown (or currently routable via no
+// peerConfig returns the WireGuard configuration for the peer with the given
+// public key, or ok=false if the peer is unknown (or currently routable via no
 // prefix at all). It is installed as the
 // [wgengine.Engine.SetPeerConfigFunc] callback, backing wireguard-go's
 // lazy peer creation and per-delta peer sync.
 func (b *LocalBackend) peerConfig(k key.NodePublic) (_ wgcfg.PeerConfig, ok bool) {
-	allowedIPs, ok := b.currentNode().PeerAllowedIPs(k)
-	if !ok {
-		return wgcfg.PeerConfig{}, false
-	}
-	return wgcfg.PeerConfig{AllowedIPs: allowedIPs}, true
+	return b.currentNode().PeerWGConfig(k)
 }
 
 // resolveMagicDNS resolves a MagicDNS hostname to the owning node's IP
@@ -86,6 +81,8 @@ func (b *LocalBackend) resolveMagicDNS(hostname, network string) (_ netip.Addr, 
 // pushing a Hosts map of every node into it on every netmap change.
 // It is installed once at LocalBackend construction; going through
 // currentNode makes profile switches take effect immediately.
+// Unlike [LocalBackend.resolveMagicDNS], it never resolves short
+// names; see [nodeBackend.nodeByFQDNLocked].
 type magicDNSHosts struct{ b *LocalBackend }
 
 func (m magicDNSHosts) LookupHost(fqdn dnsname.FQDN) (ips []netip.Addr, ok bool) {

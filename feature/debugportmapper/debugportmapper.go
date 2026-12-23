@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sagernet/tailscale/feature"
 	"github.com/sagernet/tailscale/ipn/localapi"
 	"github.com/sagernet/tailscale/net/netmon"
 	"github.com/sagernet/tailscale/net/portmapper"
@@ -24,6 +25,9 @@ import (
 )
 
 func init() {
+	if !feature.Register("debugportmapper") {
+		return
+	}
 	localapi.Register("debug-portmap", serveDebugPortmap)
 }
 

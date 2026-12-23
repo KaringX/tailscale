@@ -47,7 +47,6 @@ import (
 	"github.com/sagernet/tailscale/util/usermetric"
 	"go4.org/mem"
 	"golang.org/x/crypto/blake2s"
-	"golang.org/x/net/ipv6"
 )
 
 const (
@@ -569,13 +568,14 @@ type singlePacketConn struct {
 	nettype.PacketConn
 }
 
-func (c *singlePacketConn) ReadBatch(msgs []ipv6.Message, _ int) (int, error) {
-	n, ap, err := c.PacketConn.ReadFromUDPAddrPort(msgs[0].Buffers[0])
+func (c *singlePacketConn) ReadBatch(slab []byte, packets []batching.ReceivedPacket) (int, error) {
+	n, ap, err := c.PacketConn.ReadFromUDPAddrPort(slab)
 	if err != nil {
 		return 0, err
 	}
-	msgs[0].N = n
-	msgs[0].Addr = net.UDPAddrFromAddrPort(netaddr.Unmap(ap))
+	packets[0].Offset = 0
+	packets[0].Size = n
+	packets[0].Source = netaddr.Unmap(ap)
 	return 1, nil
 }
 
@@ -642,10 +642,8 @@ func trySetSOMark(logf logger.Logf, netMon *netmon.Monitor, network, address str
 // may be bound per address family, e.g. SO_REUSEPORT, depending on platform.
 //
 // desiredPort may be zero, in which case port selection is left up to the host
-// networking stack. We make no attempt to bind a consistent port between udp4
-// and udp6 if the requested port is zero, but a consistent port is used
-// across multiple sockets within a given address family if SO_REUSEPORT is
-// supported.
+// networking stack.
+// If more than one udp4 socket was bound udp6 reuses the same port number.
 //
 // TODO: make these "re-bindable" in similar fashion to magicsock as a means to
 // deal with EDR software closing them. http://go/corp/30118. We could re-use
@@ -657,60 +655,56 @@ func (s *Server) bindSockets(desiredPort uint16) error {
 	// arbitrary. Use GOMAXPROCS rather than NumCPU as it is container-aware
 	// and respects CPU limits/quotas set via cgroups.
 	maxSocketsPerAF := min(16, runtime.GOMAXPROCS(0))
-	listenConfig := &net.ListenConfig{
-		Control: func(network, address string, c syscall.RawConn) error {
-			trySetReusePort(network, address, c)
-			if control := s.netMon.ControlFunc(); control != nil {
-				return control(network, address, c)
-			}
-			trySetSOMark(s.logf, s.netMon, network, address, c)
-			return nil
-		},
+	control := func(network, address string, c syscall.RawConn) error {
+		if control := s.netMon.ControlFunc(); control != nil {
+			return control(network, address, c)
+		}
+		trySetSOMark(s.logf, s.netMon, network, address, c)
+		return nil
 	}
 	for _, network := range []string{"udp4", "udp6"} {
-	SocketsLoop:
-		for i := range maxSocketsPerAF {
-			if i > 0 {
-				// Use a consistent port per address family if the user-supplied
-				// port was zero, and we are binding multiple sockets.
-				if network == "udp4" {
-					desiredPort = s.uc4Port
-				} else {
-					desiredPort = s.uc6Port
-				}
+		var (
+			pconns    []nettype.PacketConn
+			boundPort uint16
+			err       error
+		)
+		if listenPacket := s.netMon.ListenPacketFunc(); listenPacket != nil {
+			pconns, boundPort, err = listenSingle(listenPacket, network, desiredPort)
+		} else {
+			pconns, boundPort, err = sockopts.BindUDPGroup(
+				context.Background(),
+				logger.WithPrefix(s.logf, network+": "),
+				maxSocketsPerAF,
+				control,
+				network,
+				desiredPort,
+			)
+		}
+		if err != nil {
+			if network == "udp4" {
+				return err
 			}
-			uc, boundPort, err := s.bindSocketTo(listenConfig, network, desiredPort)
-			if err != nil {
-				switch {
-				case i == 0 && network == "udp4":
-					// At least one udp4 socket is required.
-					return err
-				case i == 0 && network == "udp6":
-					// A udp6 socket is not required.
-					s.logf("ignoring IPv6 bind failure: %v", err)
-					break SocketsLoop
-				default: // i > 0
-					// Reusable sockets are not required.
-					s.logf("ignoring reusable (index=%d network=%v) socket bind failure: %v", i, network, err)
-					break SocketsLoop
-				}
-			}
-			pc := batching.TryUpgradeToConn(uc, network, batching.IdealBatchSize, "udprelay_rxq_overflows", s.controlKnobs)
+			// A udp6 socket is not required.
+			s.logf("ignoring IPv6 bind failure: %v", err)
+			continue
+		}
+		bcs := make([]batching.Conn, 0, len(pconns))
+		for _, pconn := range pconns {
+			trySetUDPSocketOptions(pconn, s.logf)
+			pc := batching.TryUpgradeToConn(pconn, network, "udprelay_rxq_overflows", s.controlKnobs)
 			bc, ok := pc.(batching.Conn)
 			if !ok {
-				bc = &singlePacketConn{uc}
+				bc = &singlePacketConn{pconn}
 			}
-			if network == "udp4" {
-				s.uc4 = append(s.uc4, bc)
-				s.uc4Port = boundPort
-			} else {
-				s.uc6 = append(s.uc6, bc)
-				s.uc6Port = boundPort
+			bcs = append(bcs, bc)
+		}
+		if network == "udp4" {
+			s.uc4, s.uc4Port = bcs, boundPort
+			if len(pconns) > 1 {
+				desiredPort = boundPort
 			}
-			udpConn, isUDPConn := uc.(*net.UDPConn)
-			if !isUDPConn || !isReusableSocket(udpConn) {
-				break
-			}
+		} else {
+			s.uc6, s.uc6Port = bcs, boundPort
 		}
 	}
 	s.logf("listening on udp4:%d sockets=%d", s.uc4Port, len(s.uc4))
@@ -720,27 +714,17 @@ func (s *Server) bindSockets(desiredPort uint16) error {
 	return nil
 }
 
-func (s *Server) bindSocketTo(listenConfig *net.ListenConfig, network string, port uint16) (nettype.PacketConn, uint16, error) {
-	listenPacket := s.netMon.ListenPacketFunc()
-	if listenPacket == nil {
-		listenPacket = nettype.MakePacketListenerWithNetIP(listenConfig).ListenPacket
-	}
-	uc, err := listenPacket(context.Background(), network, fmt.Sprintf(":%d", port))
+func listenSingle(listenPacket func(ctx context.Context, network, address string) (nettype.PacketConn, error), network string, port uint16) ([]nettype.PacketConn, uint16, error) {
+	pconn, err := listenPacket(context.Background(), network, net.JoinHostPort("", strconv.Itoa(int(port))))
 	if err != nil {
 		return nil, 0, err
 	}
-	trySetUDPSocketOptions(uc, s.logf)
-	_, boundPortStr, err := net.SplitHostPort(uc.LocalAddr().String())
+	boundAddr, err := netip.ParseAddrPort(pconn.LocalAddr().String())
 	if err != nil {
-		uc.Close()
+		pconn.Close()
 		return nil, 0, err
 	}
-	portUint, err := strconv.ParseUint(boundPortStr, 10, 16)
-	if err != nil {
-		uc.Close()
-		return nil, 0, err
-	}
-	return uc, uint16(portUint), nil
+	return []nettype.PacketConn{pconn}, boundAddr.Port(), nil
 }
 
 // Close closes the server.
@@ -881,27 +865,20 @@ func (s *Server) packetReadLoop(readFromSocket, otherSocket batching.Conn, readF
 		s.Close()
 	}()
 
-	msgs := make([]ipv6.Message, batching.IdealBatchSize)
-	for i := range msgs {
-		msgs[i].OOB = make([]byte, batching.MinControlMessageSize())
-		msgs[i].Buffers = make([][]byte, 1)
-		msgs[i].Buffers[0] = make([]byte, 1<<16-1)
-	}
-	writeBuffsByDest := make(map[netip.AddrPort][][]byte, batching.IdealBatchSize)
+	slab := make([]byte, 2*batching.ReadSlabMultiple)
+	packets := make([]batching.ReceivedPacket, 2*batching.MinimumReadBatchSize)
+	writeBuffsByDest := make(map[netip.AddrPort][][]byte, batching.MaximumWriteBatchSize)
 
 	for {
-		for i := range msgs {
-			msgs[i] = ipv6.Message{Buffers: msgs[i].Buffers, OOB: msgs[i].OOB[:cap(msgs[i].OOB)]}
-		}
-
-		// TODO: extract laddr from IP_PKTINFO for use in reply
+		// TODO: extract laddr from IP_PKTINFO for use in reply, using
+		// tailscale.com/net/pktinfo.
 		// ReadBatch will split coalesced datagrams before returning, which
 		// WriteBatchTo will re-coalesce further down. We _could_ be more
 		// efficient and not split datagrams that belong to the same VNI if they
 		// are non-control/handshake packets. We pay the memmove/memcopy
 		// performance penalty for now in the interest of simple single packet
 		// handlers.
-		n, err := readFromSocket.ReadBatch(msgs, 0)
+		n, err := readFromSocket.ReadBatch(slab, packets)
 		if err != nil {
 			s.logf("error reading from socket(%v): %v", readFromSocket.LocalAddr(), err)
 			return
@@ -914,13 +891,12 @@ func (s *Server) packetReadLoop(readFromSocket, otherSocket batching.Conn, readF
 			bytes6   int64
 			packets6 int64
 		}{}
-		for _, msg := range msgs[:n] {
-			if msg.N == 0 {
+		for _, packet := range packets[:n] {
+			if packet.Size == 0 {
 				continue
 			}
-			buf := msg.Buffers[0][:msg.N]
-			from := msg.Addr.(*net.UDPAddr).AddrPort()
-			write, to, isDataPacket := s.handlePacket(from, buf)
+			buf := slab[packet.Offset : packet.Offset+packet.Size]
+			write, to, isDataPacket := s.handlePacket(packet.Source, buf)
 			if !to.IsValid() {
 				continue
 			}
@@ -933,10 +909,10 @@ func (s *Server) packetReadLoop(readFromSocket, otherSocket batching.Conn, readF
 					forwardedByOutAF.packets6++
 				}
 			}
-			if from.Addr().Is4() == to.Addr().Is4() || otherSocket != nil {
+			if packet.Source.Addr().Is4() == to.Addr().Is4() || otherSocket != nil {
 				buffs, ok := writeBuffsByDest[to]
 				if !ok {
-					buffs = make([][]byte, 0, batching.IdealBatchSize)
+					buffs = make([][]byte, 0, batching.MaximumWriteBatchSize)
 				}
 				buffs = append(buffs, write)
 				writeBuffsByDest[to] = buffs
@@ -946,7 +922,7 @@ func (s *Server) packetReadLoop(readFromSocket, otherSocket batching.Conn, readF
 				// [server.handlePacket] has to see a packet from a particular
 				// address family at least once in order for it to return a
 				// packet to write towards a dest for the same address family.
-				s.logf("[unexpected] packet from: %v produced packet to: %v while otherSocket is nil", from, to)
+				s.logf("[unexpected] packet from: %v produced packet to: %v while otherSocket is nil", packet.Source, to)
 			}
 		}
 
@@ -1022,6 +998,14 @@ func (s *Server) AllocateEndpoint(discoA, discoB key.DiscoPublic) (endpoint.Serv
 	defer s.mu.Unlock()
 	if s.closed {
 		return endpoint.ServerEndpoint{}, ErrServerClosed
+	}
+
+	if discoA.IsZero() || discoB.IsZero() {
+		// DiscoPrivate.Shared, called below for each client key, rejects
+		// zero keys. A zero key indicates a malformed or malicious
+		// [disco.AllocateUDPRelayEndpointRequest], whose ClientDisco values
+		// are attacker-chosen.
+		return endpoint.ServerEndpoint{}, errors.New("zero client disco key")
 	}
 
 	if s.staticAddrPorts.Len() == 0 && len(s.dynamicAddrPorts) == 0 {

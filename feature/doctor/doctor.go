@@ -1,7 +1,7 @@
 // Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
-// The doctor package registers the "doctor" problem diagnosis support into the
+// Package doctor registers the "doctor" problem diagnosis support into the
 // rest of Tailscale.
 package doctor
 
@@ -16,12 +16,16 @@ import (
 	"github.com/sagernet/tailscale/doctor/ethtool"
 	"github.com/sagernet/tailscale/doctor/permissions"
 	"github.com/sagernet/tailscale/doctor/routetable"
+	"github.com/sagernet/tailscale/feature"
 	"github.com/sagernet/tailscale/ipn/ipnlocal"
 	"github.com/sagernet/tailscale/net/tsaddr"
 	"github.com/sagernet/tailscale/types/logger"
 )
 
 func init() {
+	if !feature.Register("doctor") {
+		return
+	}
 	ipnlocal.HookDoctor.Set(visitDoctor)
 	ipnlocal.RegisterPeerAPIHandler("/v0/doctor", handleServeDoctor)
 }

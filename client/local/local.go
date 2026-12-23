@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"iter"
 	"net"
 	"net/http"
@@ -38,7 +39,6 @@ import (
 	"github.com/sagernet/tailscale/envknob"
 	"github.com/sagernet/tailscale/feature"
 	"github.com/sagernet/tailscale/feature/buildfeatures"
-	godownerrors "github.com/sagernet/tailscale/internal/godown/std/errors"
 	"github.com/sagernet/tailscale/ipn"
 	"github.com/sagernet/tailscale/ipn/ipnstate"
 	"github.com/sagernet/tailscale/net/netutil"
@@ -130,7 +130,28 @@ func (lc *Client) defaultDialer(ctx context.Context, network, addr string) (net.
 			return d.DialContext(ctx, "tcp", "127.0.0.1:"+strconv.Itoa(port))
 		}
 	}
-	return safesocket.ConnectContext(ctx, lc.socket())
+	sock := lc.socket()
+	c, err := safesocket.ConnectContext(ctx, sock)
+	if runtime.GOOS == "windows" && err != nil && sock == paths.DefaultTailscaledSocket() && errors.Is(err, fs.ErrNotExist) {
+		// Nothing is listening on the default pipe. A tailscaled the
+		// current user started with --windows-mode=dev listens on a
+		// per-user pipe instead; try that before giving up. That pipe
+		// is not under the administrators-only prefix, so insist that
+		// it is owned by the current user and not some other user's
+		// process squatting on the name.
+		if dev := paths.WindowsDevTailscaledSocket(); dev != "" {
+			c, err2 := safesocket.ConnectCurrentUserContext(ctx, dev)
+			if err2 == nil {
+				return c, nil
+			}
+			if !errors.Is(err2, fs.ErrNotExist) {
+				// Something is listening there but we won't use it,
+				// which is worth more than the default pipe's absence.
+				return nil, fmt.Errorf("connecting to %s: %w", dev, err2)
+			}
+		}
+	}
+	return c, err
 }
 
 // DoLocalRequest makes an HTTP request to the local machine's Tailscale daemon.
@@ -202,7 +223,7 @@ func (e *AccessDeniedError) Unwrap() error { return e.err }
 
 // IsAccessDeniedError reports whether err is or wraps an AccessDeniedError.
 func IsAccessDeniedError(err error) bool {
-	_, ok := godownerrors.AsType[*AccessDeniedError](err)
+	_, ok := errors.AsType[*AccessDeniedError](err)
 	return ok
 }
 
@@ -220,7 +241,7 @@ func (e *PreconditionsFailedError) Unwrap() error { return e.err }
 
 // IsPreconditionsFailedError reports whether err is or wraps an PreconditionsFailedError.
 func IsPreconditionsFailedError(err error) bool {
-	_, ok := godownerrors.AsType[*PreconditionsFailedError](err)
+	_, ok := errors.AsType[*PreconditionsFailedError](err)
 	return ok
 }
 
@@ -1517,6 +1538,17 @@ func (lc *Client) WatchIPNBus(ctx context.Context, mask ipn.NotifyWatchOpt) (*IP
 		httpRes: res,
 		dec:     dec,
 	}, nil
+}
+
+// ResumeIPNBus resumes a watch session that tailscaled suspended because the
+// client fell behind. sessionID is the [ipn.Notify.SessionID] of that watch.
+// See [ipn.NotifySuspendWhenBehind].
+//
+// API maturity: this method is not considered a stable API and is
+// subject to change between releases.
+func (lc *Client) ResumeIPNBus(ctx context.Context, sessionID string) error {
+	_, err := lc.send(ctx, "POST", "/localapi/v0/resume-ipn-bus?session="+url.QueryEscape(sessionID), 204, nil)
+	return err
 }
 
 // CheckUpdate returns a [*tailcfg.ClientVersion] indicating whether or not an update is available

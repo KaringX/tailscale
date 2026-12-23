@@ -12,12 +12,16 @@ import (
 	"time"
 
 	"github.com/sagernet/tailscale/control/controlclient"
+	"github.com/sagernet/tailscale/feature"
 	"github.com/sagernet/tailscale/tailcfg"
 	"github.com/sagernet/tailscale/tempfork/httprec"
 	"github.com/sagernet/tailscale/types/logger"
 )
 
 func init() {
+	if !feature.Register("c2n") {
+		return
+	}
 	controlclient.HookAnswerC2NPing.Set(answerC2NPing)
 }
 

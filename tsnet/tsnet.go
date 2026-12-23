@@ -116,6 +116,29 @@
 //	})
 //	log.Printf("Listening on https://%s", ln.FQDN)
 //
+// # Using an exit node
+//
+// A tsnet node can route its [Server.Dial] traffic to non-tailnet
+// addresses through an [exit node]. Select the exit node by setting the
+// ExitNodeID pref via [Server.LocalClient]:
+//
+//	lc, _ := srv.LocalClient()
+//	_, err := lc.EditPrefs(ctx, &ipn.MaskedPrefs{
+//		Prefs:         ipn.Prefs{ExitNodeID: "nodeid"},
+//		ExitNodeIDSet: true,
+//	})
+//
+// Dials of addresses outside the tailnet then go through the exit node.
+// Dials within the tailnet are unaffected.
+//
+// # DNS resolution
+//
+// [Server.Dial] and [Server.HTTPClient] resolve names using the tailnet's DNS
+// configuration first, falling back to the host resolver for names without a
+// configured upstream or local answer. [Server.LookupIP] provides direct lookups:
+//
+//	ips, err := srv.LookupIP(ctx, "ip", "db")
+//
 // # Running multiple nodes in one process
 //
 // Each [Server] instance is an independent node. Give each a unique
@@ -132,6 +155,7 @@
 //	}
 //
 // [Tailscale identity]: https://tailscale.com/docs/concepts/tailscale-identity
+// [exit node]: https://tailscale.com/docs/features/exit-nodes
 // [Tailscale Funnel]: https://tailscale.com/docs/features/tailscale-funnel
 // [Tailscale Service]: https://tailscale.com/docs/features/tailscale-services
 package tsnet
@@ -164,6 +188,8 @@ import (
 	"github.com/sagernet/tailscale/client/local"
 	"github.com/sagernet/tailscale/control/controlclient"
 	"github.com/sagernet/tailscale/envknob"
+	"github.com/sagernet/tailscale/feature"
+	"github.com/sagernet/tailscale/feature/buildfeatures"
 	_ "github.com/sagernet/tailscale/feature/c2n"
 	_ "github.com/sagernet/tailscale/feature/condregister/netlog"
 	_ "github.com/sagernet/tailscale/feature/condregister/oauthkey"
@@ -186,13 +212,16 @@ import (
 	"github.com/sagernet/tailscale/net/dnscache"
 	"github.com/sagernet/tailscale/net/memnet"
 	"github.com/sagernet/tailscale/net/netmon"
+	"github.com/sagernet/tailscale/net/netx"
 	"github.com/sagernet/tailscale/net/proxymux"
 	"github.com/sagernet/tailscale/net/socks5"
 	"github.com/sagernet/tailscale/net/tsdial"
 	"github.com/sagernet/tailscale/tailcfg"
+	"github.com/sagernet/tailscale/tailcfg/peercap"
 	"github.com/sagernet/tailscale/tsd"
 	"github.com/sagernet/tailscale/types/bools"
 	"github.com/sagernet/tailscale/types/ipproto"
+	"github.com/sagernet/tailscale/types/lazy"
 	"github.com/sagernet/tailscale/types/logger"
 	"github.com/sagernet/tailscale/types/logid"
 	"github.com/sagernet/tailscale/types/nettype"
@@ -258,6 +287,15 @@ type Server struct {
 	// used.
 	AuthKey string
 
+	// SSHAuthCallback is called for each new SSH session on listeners
+	// from [Server.ListenSSH]. It receives the peer's Tailscale
+	// identity, the same values as Session.Peer and
+	// Session.UserProfile. A session that it rejects is refused and is
+	// never yielded to Accept. If it is nil, every session from a peer
+	// that the tailnet ACL's TCP rules allow is accepted. See
+	// [SSHAuthCallback].
+	SSHAuthCallback SSHAuthCallback
+
 	// ClientSecret, if non-empty, is the OAuth client secret
 	// that will be used to generate authkeys via OAuth. It
 	// will be preferred over the TS_CLIENT_SECRET environment
@@ -294,6 +332,17 @@ type Server struct {
 	// If empty, it defaults to the TS_CONTROL_URL environment variable.
 	// If that is also empty, the Tailscale default is used.
 	ControlURL string
+
+	// SystemDial, if non-nil, replaces the default dialer for
+	// connections that go over the host network rather than the
+	// tailnet, such as those to the control server. It is not used for
+	// DERP or WireGuard traffic. Hostnames may already be resolved to
+	// IP addresses before SystemDial is called.
+	//
+	// This field must be set before calling Start. If it is not set,
+	// host network dials use a [netns.Dialer] constructed from the server's
+	// network monitor, if available; otherwise host network dials fail.
+	SystemDial netx.DialFunc
 
 	// RunWebClient, if true, runs a client for managing this node over
 	// its Tailscale interface on port 5252.
@@ -338,7 +387,8 @@ type Server struct {
 	sys                 *tsd.System
 	netstack            *netstack.Impl
 	netMon              *netmon.Monitor
-	rootPath            string // the state directory
+	dnsRes              lazy.SyncValue[*dnsResolver] // lazily created by dnsResolver
+	rootPath            string                       // the state directory
 	hostname            string
 	shutdownCtx         context.Context
 	shutdownCancel      context.CancelFunc
@@ -580,8 +630,10 @@ func (s *Server) Up(ctx context.Context) (*ipnstate.Status, error) {
 				var srvCfgErr error
 				var svcAdErr error
 				s.resetServeStateOnce.Do(func() {
-					if err := lc.SetServeConfig(ctx, new(ipn.ServeConfig)); err != nil {
-						srvCfgErr = fmt.Errorf("clearing serve config: %w", err)
+					if buildfeatures.HasServe {
+						if err := lc.SetServeConfig(ctx, new(ipn.ServeConfig)); err != nil {
+							srvCfgErr = fmt.Errorf("clearing serve config: %w", err)
+						}
 					}
 					_, err := s.lb.EditPrefs(&ipn.MaskedPrefs{
 						AdvertiseServicesSet: true,
@@ -677,7 +729,16 @@ func (s *Server) close() {
 	}
 
 	wg.Wait()
-	s.sys.Bus.Get().Close()
+	// s.sys is only assigned partway through doInit, so it is still nil if
+	// Start failed before that point. Close is reachable in that state --
+	// Start is idempotent via initOnce and returns the stored initErr, so
+	// callers that `defer Close()` before checking the error land here.
+	// Use GetOK rather than Get so an unset Bus cannot panic either.
+	if s.sys != nil {
+		if bus, ok := s.sys.Bus.GetOK(); ok && bus != nil {
+			bus.Close()
+		}
+	}
 }
 
 func (s *Server) doInit() {
@@ -863,6 +924,11 @@ func (s *Server) start() (reterr error) {
 
 	s.dialer = &tsdial.Dialer{Logf: tsLogf, Dialer: s.Dialer} // mutated below (before used)
 	s.dialer.SetBus(sys.Bus.Get())
+	s.dialer.SetSystemDialer(s.SystemDial)
+	// LookupIP handles names not resolved by the MagicDNS hook.
+	if buildfeatures.HasDNS {
+		s.dialer.SetUserDialResolver(s.userDialResolve)
+	}
 	engineConfig := wgengine.Config{
 		Tun:           s.Tun,
 		DNS:           s.DNS,
@@ -980,6 +1046,10 @@ func (s *Server) start() (reterr error) {
 	}
 	lb.SetTCPHandlerForFunnelFlow(s.getTCPHandlerForFunnelFlow)
 	lb.SetVarRoot(s.rootPath)
+	if s.logtail != nil {
+		lb.SetLogUploader(s.logtail)
+		lb.SetLogFlusher(s.logtail.StartFlush)
+	}
 	lb.SetHTTPTestClient(s.HTTPClient)
 	if s.PeerDNSQueryHandler != nil {
 		lb.SetPeerDNSQueryHandler(s.PeerDNSQueryHandler)
@@ -1101,7 +1171,7 @@ func (s *Server) resolveAuthKey() (string, error) {
 }
 
 func (s *Server) startLogger(closePool *closeOnErrorPool, health *health.Tracker, tsLogf logger.Logf) error {
-	if testenv.InTest() {
+	if !buildfeatures.HasLogTail || testenv.InTest() {
 		return nil
 	}
 	cfgPath := filepath.Join(s.rootPath, "tailscaled.log.conf")
@@ -1329,14 +1399,54 @@ func (s *Server) Listen(network, addr string) (net.Listener, error) {
 	return s.listen(network, addr, listenOnTailnet)
 }
 
+// SSHAuthCallback reports whether to accept a new SSH session from a
+// tailscale peer, on listeners from [Server.ListenSSH]. It is an
+// alias for ipnlocal.SSHAuthCallback, the type of
+// [Server.SSHAuthCallback].
+type SSHAuthCallback = ipnlocal.SSHAuthCallback
+
 // ListenSSH listens on the Tailscale network for SSH connections at the given
 // addr (e.g. ":2222"). The returned listener's Accept method yields net.Conn
 // values that are actually *tailssh.Session, providing access to the
 // connecting peer's Tailscale identity, PTY information, signals, and more.
 //
-// Basic applications can use the returned connections as plain net.Conn
-// (Read/Write/Close). Applications that need richer SSH semantics should
-// type-assert to *tailssh.Session.
+// # Trust model
+//
+// The server enforces only the tailnet ACL's TCP rules. For any
+// further authorization, the application must use s.SSHAuthCallback, or
+// check each accepted session and close the unwanted ones.
+// SSHAuthCallback enables applications to reject sessions before they
+// are started.
+//
+// Each session is yielded as a net.Conn, with the peer's Tailscale
+// identity available as Session.Peer and Session.UserProfile. The
+// application decides what each session may do, including which local
+// user to run as, if any.
+//
+// # Timeouts and limits
+//
+// The server runs session channels only; it does not forward ports.
+//
+// TS_SSH_LOGIN_GRACE_TIME bounds the time between accepting a
+// connection and completing the handshake. The default is 120
+// seconds, matching sshd's LoginGraceTime.
+//
+// TS_SSH_IDLE_TIMEOUT bounds connections with no SSH traffic. Any
+// traffic on the connection resets the timer. Zero, the default,
+// applies no bound.
+//
+// Sessions accepted by the server wait for Accept in a bounded queue.
+// When the queue is full, the server refuses new sessions, so an
+// application that stops calling Accept parks only a bounded number of
+// sessions.
+//
+// # Basic usage
+//
+// Applications that need only a data stream can use the connections
+// as plain net.Conn (Read, Write, and Close). Applications that need
+// peer identity, PTY configuration, or signals should type-assert to
+// *tailssh.Session. On PTY sessions the server does not translate
+// "\n" to "\r\n", so Read and Write are binary safe.
 //
 // SSH support must be linked into the binary by importing
 // _ "tailscale.com/feature/ssh". Without that import, ListenSSH returns an
@@ -1348,7 +1458,7 @@ func (s *Server) ListenSSH(addr string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	sshLn, err := s.lb.ListenSSH(rawLn, s.logf)
+	sshLn, err := s.lb.ListenSSH(rawLn, s.SSHAuthCallback, s.logf)
 	if err != nil {
 		rawLn.Close()
 		return nil, err
@@ -1465,18 +1575,6 @@ func (s *Server) RegisterFallbackTCPHandler(cb FallbackTCPHandler) func() {
 	}
 }
 
-// getCert is the GetCertificate function used by ListenTLS.
-//
-// It calls GetCertificate on the localClient, passing in the ClientHelloInfo.
-// For testing, if s.getCertForTesting is set, it will call that instead.
-func (s *Server) getCert(hi *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	lc, err := s.LocalClient()
-	if err != nil {
-		return nil, err
-	}
-	return lc.GetCertificate(hi)
-}
-
 // FunnelOption is an option passed to ListenFunnel to configure the listener.
 type FunnelOption interface {
 	funnelOption()
@@ -1526,6 +1624,9 @@ func FunnelTLSConfig(conf *tls.Config) FunnelOption {
 //
 // It will start the server if it has not been started yet.
 func (s *Server) ListenFunnel(network, addr string, opts ...FunnelOption) (net.Listener, error) {
+	if !buildfeatures.HasServe {
+		return nil, feature.ErrUnavailable
+	}
 	if network != "tcp" {
 		return nil, fmt.Errorf("ListenFunnel(%q, %q): only tcp is supported", network, addr)
 	}
@@ -1704,12 +1805,12 @@ func (ServiceModeHTTP) network() string { return "tcp" }
 
 func (m ServiceModeHTTP) port() uint16 { return m.Port }
 
-func (m ServiceModeHTTP) capsMap() map[string][]tailcfg.PeerCapability {
-	capsMap := map[string][]tailcfg.PeerCapability{}
+func (m ServiceModeHTTP) capsMap() map[string][]peercap.Cap {
+	capsMap := map[string][]peercap.Cap{}
 	for path, capNames := range m.AcceptAppCaps {
-		caps := make([]tailcfg.PeerCapability, 0, len(capNames))
+		caps := make([]peercap.Cap, 0, len(capNames))
 		for _, c := range capNames {
-			caps = append(caps, tailcfg.PeerCapability(c))
+			caps = append(caps, peercap.Cap(c))
 		}
 		capsMap[path] = caps
 	}
@@ -1887,6 +1988,9 @@ func (s *Server) decrementServiceAdvertisementLocked(name tailcfg.ServiceName) e
 //
 // This function will start the server if it is not already started.
 func (s *Server) ListenService(name string, mode ServiceMode) (*ServiceListener, error) {
+	if !buildfeatures.HasServe {
+		return nil, feature.ErrUnavailable
+	}
 	svcName := tailcfg.ServiceName(name)
 	if err := svcName.Validate(); err != nil {
 		return nil, err

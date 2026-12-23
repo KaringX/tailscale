@@ -17,7 +17,7 @@ import (
 
 	"github.com/sagernet/tailscale/drive"
 	"github.com/sagernet/tailscale/ipn"
-	"github.com/sagernet/tailscale/tailcfg"
+	"github.com/sagernet/tailscale/tailcfg/peercap"
 	"github.com/sagernet/tailscale/types/logger"
 	"github.com/sagernet/tailscale/types/views"
 	"github.com/sagernet/tailscale/util/httpm"
@@ -381,7 +381,7 @@ func (s driveRemoteSource) Remotes() iter.Seq[*drive.Remote] {
 						b.logf("[v2] taildrive: peer %s (%s, id=%v) PeerAPI unreachable", peerKey, peerName, peerID)
 						return false
 					}
-					if cn.PeerHasCap(peer, tailcfg.PeerCapabilityTaildriveSharer) {
+					if cn.PeerHasCap(peer, peercap.TaildriveSharer) {
 						b.logf("[v2] taildrive: peer %s (%s, id=%v) available", peerKey, peerName, peerID)
 						return true
 					}

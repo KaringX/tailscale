@@ -16,9 +16,8 @@ import (
 	"reflect"
 	"slices"
 
-	jsonv2 "github.com/sagernet/tailscale/internal/godown/github.com/go-json-experiment/json"
-	"github.com/sagernet/tailscale/internal/godown/github.com/go-json-experiment/json/jsontext"
-	godownreflect "github.com/sagernet/tailscale/internal/godown/std/reflect"
+	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 	"go4.org/mem"
 )
 
@@ -901,7 +900,7 @@ func (p ValuePointer[T]) Clone() *T {
 	if p.ж == nil {
 		return nil
 	}
-	return func() *T { godownValue := *p.ж; return &godownValue }()
+	return new(*p.ж)
 }
 
 // String implements [fmt.Stringer].
@@ -969,7 +968,7 @@ func containsPointers(typ reflect.Type) bool {
 		if isWellKnownImmutableStruct(typ) {
 			return false
 		}
-		for field := range godownreflect.TypeFields(typ) {
+		for field := range typ.Fields() {
 			if containsPointers(field.Type) {
 				return true
 			}

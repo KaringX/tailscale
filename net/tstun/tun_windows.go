@@ -4,6 +4,7 @@
 package tstun
 
 import (
+	"github.com/sagernet/tailscale/tsconst"
 	"github.com/sagernet/wireguard-go/tun"
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
@@ -11,7 +12,7 @@ import (
 
 func init() {
 	tun.WintunTunnelType = "Tailscale"
-	guid, err := windows.GUIDFromString("{37217669-42da-4657-a55b-0d995d328250}")
+	guid, err := windows.GUIDFromString(tsconst.WintunInterfaceGUID)
 	if err != nil {
 		panic(err)
 	}

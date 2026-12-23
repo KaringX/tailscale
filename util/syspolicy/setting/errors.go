@@ -37,7 +37,7 @@ type ErrorText string
 
 // NewErrorText returns a [ErrorText] with the specified error message.
 func NewErrorText(text string) *ErrorText {
-	return func() *ErrorText { godownValue := ErrorText(text); return &godownValue }()
+	return new(ErrorText(text))
 }
 
 // MaybeErrorText returns an [ErrorText] with the text of the specified error,
@@ -49,7 +49,7 @@ func MaybeErrorText(err error) *ErrorText {
 	if err, ok := err.(*ErrorText); ok {
 		return err
 	}
-	return func() *ErrorText { godownValue := ErrorText(err.Error()); return &godownValue }()
+	return new(ErrorText(err.Error()))
 }
 
 // Error implements error.

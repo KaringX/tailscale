@@ -14,6 +14,7 @@ import (
 	"github.com/sagernet/tailscale/ipn"
 	"github.com/sagernet/tailscale/ipn/ipnext"
 	"github.com/sagernet/tailscale/ipn/ipnlocal"
+	"github.com/sagernet/tailscale/ipn/localapi"
 	"github.com/sagernet/tailscale/ipn/store"
 	"github.com/sagernet/tailscale/ipn/store/mem"
 	"github.com/sagernet/tailscale/types/logger"
@@ -25,8 +26,11 @@ const featureName = "serviceclientprefs"
 const storeKey = "service-client-prefs"
 
 func init() {
-	feature.Register(featureName)
+	if !feature.Register(featureName) {
+		return
+	}
 	ipnext.RegisterExtension(featureName, newExtension)
+	localapi.Register("prefs/service-clients", serveServiceClientPrefs)
 }
 
 // newExtension is the [ipnext.NewExtensionFn] for this feature.

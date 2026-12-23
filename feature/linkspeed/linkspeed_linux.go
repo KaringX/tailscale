@@ -8,12 +8,16 @@ package linkspeed
 import (
 	"github.com/mdlayher/genetlink"
 	"github.com/mdlayher/netlink"
+	"github.com/sagernet/tailscale/feature"
 	"github.com/sagernet/tailscale/net/tstun"
 	"github.com/sagernet/wireguard-go/tun"
 	"golang.org/x/sys/unix"
 )
 
 func init() {
+	if !feature.Register("linkspeed") {
+		return
+	}
 	tstun.HookSetLinkAttrs.Set(setLinkAttrs)
 }
 

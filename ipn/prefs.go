@@ -22,7 +22,6 @@ import (
 	"github.com/sagernet/tailscale/atomicfile"
 	"github.com/sagernet/tailscale/drive"
 	"github.com/sagernet/tailscale/feature/buildfeatures"
-	godownreflect "github.com/sagernet/tailscale/internal/godown/std/reflect"
 	"github.com/sagernet/tailscale/ipn/ipnstate"
 	"github.com/sagernet/tailscale/net/netaddr"
 	"github.com/sagernet/tailscale/net/tsaddr"
@@ -223,7 +222,7 @@ type Prefs struct {
 	// network to route Tailscale traffic back to the subnet relay
 	// machine.
 	//
-	// Linux-only.
+	// Linux and FreeBSD only.
 	NoSNAT bool
 
 	// NoStatefulFiltering specifies whether to apply stateful filtering when
@@ -276,6 +275,28 @@ type Prefs struct {
 	//
 	// Linux-only.
 	NetfilterKind string
+
+	// Tailnet is an optional identifier for the recommended or required tailnet
+	// the node should join at registration, mirroring
+	// [tailcfg.RegisterRequest.Tailnet]. It is a comma-separated list of tailnet
+	// identifiers (a stable tailnet ID, stable org ID, or tailnet SID). The
+	// server treats the list as a set and restricts login to any one of the
+	// listed tailnets.
+	//
+	// A single leading "required:" prefix (e.g. "required:tn1,tn2") governs the
+	// whole set: when present, the server forces login to one of the listed
+	// tailnets rather than merely recommending them. The prefix is not repeated
+	// per entry. If empty, no recommendation is sent and the login page offers
+	// all tailnets.
+	//
+	// The value is passed to the server verbatim; the client does not interpret
+	// it. The syspolicy "Tailnet" setting overrides this value when set, so
+	// administrators can enforce a tailnet via MDM.
+	//
+	// It is only consumed at registration time (when building the
+	// RegisterRequest), so like ControlURL it must be set in the initial prefs
+	// passed to Start rather than changed later via EditPrefs.
+	Tailnet string `json:",omitzero"`
 
 	// RemoteConfig, if true, delegates full remote control of this node's
 	// prefs and LocalAPI to the tailnet admin via the control plane. When
@@ -385,6 +406,7 @@ type MaskedPrefs struct {
 	AppConnectorSet               bool                `json:",omitempty"`
 	PostureCheckingSet            bool                `json:",omitempty"`
 	NetfilterKindSet              bool                `json:",omitempty"`
+	TailnetSet                    bool                `json:",omitzero"`
 	RemoteConfigSet               bool                `json:",omitempty"`
 	DriveSharesSet                bool                `json:",omitempty"`
 	RelayServerPortSet            bool                `json:",omitempty"`
@@ -442,7 +464,7 @@ func applyPrefsEdits(src, dst reflect.Value, mask map[string]reflect.Value) {
 
 func maskFields(v reflect.Value) map[string]reflect.Value {
 	mask := make(map[string]reflect.Value)
-	for sf, fv := range godownreflect.ValueFields(v) {
+	for sf, fv := range v.Fields() {
 		if !strings.HasSuffix(sf.Name, "Set") {
 			continue
 		}
@@ -621,11 +643,17 @@ func (p *Prefs) pretty(goos string) string {
 	if p.NetfilterKind != "" {
 		fmt.Fprintf(&sb, "netfilterKind=%s ", p.NetfilterKind)
 	}
+	if p.Tailnet != "" {
+		fmt.Fprintf(&sb, "tailnet=%q ", p.Tailnet)
+	}
 	if buildfeatures.HasClientUpdate {
 		sb.WriteString(p.AutoUpdate.Pretty())
 	}
 	if buildfeatures.HasAppConnectors {
 		sb.WriteString(p.AppConnector.Pretty())
+	}
+	if p.PostureChecking {
+		fmt.Fprintf(&sb, "posture=%t ", p.PostureChecking)
 	}
 	if buildfeatures.HasRelayServer && p.RelayServerPort != nil {
 		fmt.Fprintf(&sb, "relayServerPort=%d ", *p.RelayServerPort)
@@ -697,6 +725,7 @@ func (p *Prefs) Equals(p2 *Prefs) bool {
 		p.PostureChecking == p2.PostureChecking &&
 		slices.EqualFunc(p.DriveShares, p2.DriveShares, drive.SharesEqual) &&
 		p.NetfilterKind == p2.NetfilterKind &&
+		p.Tailnet == p2.Tailnet &&
 		p.RemoteConfig == p2.RemoteConfig &&
 		compareUint16Ptrs(p.RelayServerPort, p2.RelayServerPort) &&
 		slices.Equal(p.RelayServerStaticEndpoints, p2.RelayServerStaticEndpoints)
@@ -927,7 +956,10 @@ func exitNodeIPOfArg(s string, st *ipnstate.Status) (ip netip.Addr, err error) {
 		if !strings.EqualFold(s, baseName) && !strings.EqualFold(s, fqdn) && !strings.EqualFold(s, fqdnSansDot) {
 			// For shared-in nodes whose tailnet suffix differs from ours,
 			// TrimSuffix returns the full FQDN. Try matching the first label (hostname).
-			if hostname, _, ok := strings.Cut(fqdn, "."); !ok || !strings.EqualFold(s, hostname) {
+			if baseName != fqdnSansDot {
+				continue
+			}
+			if hostname, _, ok := strings.Cut(fqdnSansDot, "."); !ok || !strings.EqualFold(s, hostname) {
 				continue
 			}
 		}
@@ -1164,6 +1196,15 @@ type ExitNodeExpression string
 // offering the best performance will be preferred.
 const AnyExitNode ExitNodeExpression = "any"
 
+// UnresolvedExitNodeID is a special [tailcfg.StableNodeID] value
+// used as an exit node ID to install a blackhole route, preventing
+// accidental non-exit-node usage until the [ExitNodeExpression]
+// is evaluated and an actual exit node is selected.
+//
+// We use "auto:any" for compatibility with older, pre-[ExitNodeExpression]
+// clients that have been using "auto:any" for this purpose for a long time.
+const UnresolvedExitNodeID tailcfg.StableNodeID = "auto:any"
+
 // IsSet reports whether the expression is non-empty and can be used
 // to select an exit node.
 func (e ExitNodeExpression) IsSet() bool {
@@ -1172,7 +1213,7 @@ func (e ExitNodeExpression) IsSet() bool {
 
 const (
 	// AutoExitNodePrefix is the prefix used in [syspolicy.ExitNodeID] values and CLI
-	// to indicate that the string following the prefix is an [ipn.ExitNodeExpression].
+	// to indicate that the string following the prefix is an [ExitNodeExpression].
 	AutoExitNodePrefix = "auto:"
 )
 

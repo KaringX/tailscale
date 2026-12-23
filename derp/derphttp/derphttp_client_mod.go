@@ -82,12 +82,16 @@ func (c *Client) dialNodeTLS(ctx context.Context, n *tailcfg.DERPNode) (*tls.Con
 				return
 			}
 			tlsConn := c.tlsClient(conn, n)
-			err = tlsConn.Handshake()
+			err = tlsConn.HandshakeContext(ctx)
+			if err != nil {
+				conn.Close()
+				tlsConn = nil
+			}
 			select {
 			case resc <- res{tlsConn, err}:
 			case <-ctx.Done():
-				if c != nil {
-					c.Close()
+				if tlsConn != nil {
+					tlsConn.Close()
 				}
 			}
 		}()

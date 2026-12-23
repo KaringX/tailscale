@@ -15,5 +15,5 @@ package ptr
 //
 //go:fix inline
 func To[T any](v T) *T {
-	return func() *T { godownValue := v; return &godownValue }()
+	return new(v)
 }

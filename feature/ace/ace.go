@@ -8,11 +8,15 @@ import (
 	"net/netip"
 
 	"github.com/sagernet/tailscale/control/controlhttp"
+	"github.com/sagernet/tailscale/feature"
 	"github.com/sagernet/tailscale/net/ace"
 	"github.com/sagernet/tailscale/net/netx"
 )
 
 func init() {
+	if !feature.Register("ace") {
+		return
+	}
 	controlhttp.HookMakeACEDialer.Set(mkDialer)
 }
 

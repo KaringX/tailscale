@@ -6,6 +6,7 @@ package netstack
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -39,6 +40,7 @@ import (
 	"github.com/sagernet/tailscale/types/netmap"
 	"github.com/sagernet/tailscale/types/nettype"
 	"github.com/sagernet/tailscale/types/views"
+	"github.com/sagernet/tailscale/util/clientmetric"
 	"github.com/sagernet/tailscale/util/set"
 	"github.com/sagernet/tailscale/version"
 	"github.com/sagernet/tailscale/wgengine/filter"
@@ -107,7 +109,7 @@ func Create(logf logger.Logf, tundev *tstun.Wrapper, dnsManager *dns.Manager, pr
 	}
 	mtu := int(tstun.DefaultTUNMTU())
 	ns.device = tun.NewMemoryTun(tun.MemoryTunOptions{
-		MTU: mtu, Headroom: tstun.PacketStartOffset, Outbound: ns.inject,
+		MTU: mtu, Headroom: tstun.WritePacketStartOffset, Outbound: ns.inject,
 	})
 	var err error
 	ns.ipstack, err = tun.NewGo(tun.StackOptions{
@@ -225,7 +227,7 @@ func (ns *Impl) ListenPacket(network, address string) (net.PacketConn, error) {
 
 func (ns *Impl) inject(packets []*buf.Buffer) {
 	outbound := packets[:0]
-	for index, buffer := range packets {
+	for _, buffer := range packets {
 		var parsed packet.Parsed
 		parsed.Decode(buffer.Bytes())
 		var err error
@@ -239,10 +241,7 @@ func (ns *Impl) inject(packets []*buf.Buffer) {
 			outbound = append(outbound, buffer)
 		}
 		if err != nil {
-			buf.ReleaseMulti(outbound)
-			buf.ReleaseMulti(packets[index+1:])
 			ns.logf("[v2] netstack: inject: %v", err)
-			return
 		}
 	}
 	err := ns.tundev.InjectOutboundBuffers(ns.ctx, outbound)
@@ -416,11 +415,16 @@ func (ns *Impl) NewConnectionEx(ctx context.Context, conn net.Conn, source, dest
 		ns.Handler.NewConnectionEx(ctx, conn, source, destination, onClose)
 		return
 	}
+	if viaRange.Contains(destination.Addr) && !ns.shouldForwardToVia(destination.Addr) {
+		metricViaHostScopedDrop.Add(1)
+		N.CloseOnHandshakeFailure(conn, onClose, E.New("netstack: rejecting TCP connection to host-scoped 4via6 target ", tsaddr.UnmapVia(destination.Addr), " from ", source))
+		return
+	}
 	local := ns.isLocalIP(destination.Addr)
 	dialAddress := tsaddr.UnmapVia(destination.Addr)
 	if service && destination.Addr == serviceIPv6 {
 		dialAddress = ipv6Loopback
-	} else if service || tsaddr.IsTailscaleIP(dialAddress) {
+	} else if service || tsaddr.IsTailscaleIP(destination.Addr) && !viaRange.Contains(destination.Addr) {
 		dialAddress = ipv4Loopback
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -486,6 +490,11 @@ func (ns *Impl) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, so
 		return
 	}
 	defer conn.Close()
+	if viaRange.Contains(destination.Addr) && !ns.shouldForwardToVia(destination.Addr) {
+		metricViaHostScopedDrop.Add(1)
+		ns.logf("netstack: dropping UDP flow to host-scoped 4via6 target %v from %v", netip.AddrPortFrom(tsaddr.UnmapVia(destination.Addr), destination.Port), source)
+		return
+	}
 	local := ns.isLocalIP(destination.Addr)
 	remote := destination
 	remote.Addr = tsaddr.UnmapVia(remote.Addr)
@@ -708,6 +717,12 @@ func (ns *Impl) injectInbound(p *packet.Parsed, t *tstun.Wrapper) filter.Respons
 	return filter.DropSilently
 }
 
+var metricViaHostScopedDrop = clientmetric.NewCounter("netstack_via_host_scoped_dropped")
+
+func (ns *Impl) shouldForwardToVia(via netip.Addr) bool {
+	return ns.lb != nil && ns.lb.ShouldForwardToVia(via)
+}
+
 func (ns *Impl) shouldHandlePing(p *packet.Parsed) (_ netip.Addr, ok bool) {
 	if !p.IsEchoRequest() {
 		return netip.Addr{}, false
@@ -716,6 +731,10 @@ func (ns *Impl) shouldHandlePing(p *packet.Parsed) (_ netip.Addr, ok bool) {
 	destIP := p.Dst.Addr()
 
 	if viaRange.Contains(destIP) {
+		if !ns.shouldForwardToVia(destIP) {
+			metricViaHostScopedDrop.Add(1)
+			return netip.Addr{}, false
+		}
 		return tsaddr.UnmapVia(destIP), true
 	}
 
@@ -749,7 +768,7 @@ func (ns *Impl) userPing(dstIP netip.Addr, pingResPkt []byte, direction userPing
 		ns.logf("exec pinged %v in %v", dstIP, time.Since(t0))
 	}
 	if direction == userPingDirectionOutbound {
-		if err := ns.tundev.InjectOutbound(pingResPkt); err != nil {
+		if err := ns.tundev.InjectOutboundContext(ns.ctx, pingResPkt); err != nil && ns.ctx.Err() == nil && !errors.Is(err, tstun.ErrClosed) {
 			ns.logf("InjectOutbound ping response: %v", err)
 		}
 	} else if direction == userPingDirectionInbound {

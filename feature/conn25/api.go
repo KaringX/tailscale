@@ -12,24 +12,17 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sagernet/tailscale/envknob"
 	"github.com/sagernet/tailscale/ipn/ipnlocal"
 	"github.com/sagernet/tailscale/ipn/localapi"
 	"github.com/sagernet/tailscale/types/appctype"
 	"github.com/sagernet/tailscale/util/dnsname"
 	"github.com/sagernet/tailscale/util/httpm"
 	"github.com/sagernet/tailscale/util/mak"
-	"github.com/sagernet/tailscale/util/testenv"
 )
 
 // serveLocalAPIStateGet serves the localapi endpoint /conn25/state.
 // See also [*Conn25.GetActiveState].
 func serveLocalAPIStateGet(h *localapi.Handler, w http.ResponseWriter, r *http.Request) {
-	// TODO(tailscale/corp#39033): Remove for alpha release.
-	if !envknob.UseWIPCode() && !testenv.InTest() {
-		w.WriteHeader(http.StatusNotImplemented)
-		return
-	}
 	if !h.PermitRead {
 		http.Error(w, "conn25/state access denied", http.StatusForbidden)
 		return
@@ -54,12 +47,6 @@ func serveLocalAPIStateGet(h *localapi.Handler, w http.ResponseWriter, r *http.R
 // serveC2NStateGet serves the C2N endpoint /conn25/state.
 // See also [*Conn25.GetActiveState].
 func serveC2NStateGet(b *ipnlocal.LocalBackend, w http.ResponseWriter, r *http.Request) {
-	// TODO(tailscale/corp#39033): Remove for alpha release.
-	if !envknob.UseWIPCode() && !testenv.InTest() {
-		w.WriteHeader(http.StatusNotImplemented)
-		return
-	}
-
 	logf := b.Logger()
 	logf("c2n: GET /conn25/state received")
 
@@ -113,7 +100,7 @@ func (c *client) getActiveState() appctype.Conn25ClientState {
 			ActiveFlowCount: assignment.activeFlowCount,
 			DestinationIP:   assignment.dst.String(),
 			MagicIP:         assignment.magic.String(),
-			TransitIP:       assignment.transit.String(),
+			TransitIP:       assignment.connectorAddr.transit.String(),
 			ExpiresAt:       assignment.expiresAt,
 		})
 

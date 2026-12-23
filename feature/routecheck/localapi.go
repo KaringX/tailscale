@@ -9,19 +9,14 @@ import (
 	"net/http"
 	"time"
 
-	jsonv2 "github.com/sagernet/tailscale/internal/godown/github.com/go-json-experiment/json"
-	jsonv1 "github.com/sagernet/tailscale/internal/godown/github.com/go-json-experiment/json/v1"
+	jsonv2 "github.com/go-json-experiment/json"
+	jsonv1 "github.com/go-json-experiment/json/v1"
 	"github.com/sagernet/tailscale/ipn/ipnlocal"
 	"github.com/sagernet/tailscale/ipn/localapi"
 	"github.com/sagernet/tailscale/net/routecheck"
 	"github.com/sagernet/tailscale/util/def"
 	"github.com/sagernet/tailscale/util/httpm"
 )
-
-func init() {
-	localapi.Register("routecheck", serveRouteCheck)
-	localapi.HookRouteCheckRefresh.Set(routeCheckRefresh)
-}
 
 // ServeRouteCheck handles the API endpoint that serves the routecheck Report.
 // If the probe form field is true, then this handler will refresh the Report

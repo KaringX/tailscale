@@ -18,15 +18,14 @@ import (
 // It only supports the set of things Tailscale uses.
 //
 // Peers are not part of the config: wireguard-go learns the peer set
-// and each peer's allowed IPs from the live per-peer config source
+// and each peer's configuration from the live per-peer config source
 // installed via [tailscale.com/wgengine.Engine.SetPeerConfigFunc].
 type Config struct {
 	PrivateKey key.NodePrivate
 	Addresses  []netip.Prefix
 }
 
-// PeerConfig is the live per-peer WireGuard configuration returned by
-// the source installed via [tailscale.com/wgengine.Engine.SetPeerConfigFunc].
+// PeerConfig is the WireGuard configuration for one peer.
 type PeerConfig struct {
 	// AllowedIPs is the set of prefixes the peer may originate traffic from.
 	AllowedIPs []netip.Prefix
@@ -34,6 +33,9 @@ type PeerConfig struct {
 	// PresharedKey is the optional WireGuard pre-shared key. The zero value
 	// disables the pre-shared-key layer.
 	PresharedKey device.NoisePresharedKey
+
+	// Hybrid is whether to use a hybrid post-quantum handshake with this peer.
+	Hybrid bool
 }
 
 func (c *Config) Equal(o *Config) bool {

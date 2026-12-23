@@ -686,7 +686,10 @@ func (opts Options) init(disableLogging bool) (*logtail.Config, *Policy) {
 		logID := newc.PublicID.String()
 		exe, _ := os.Executable()
 		if strings.EqualFold(filepath.Base(exe), "tailscaled.exe") {
-			diskLogf := filelogger.New("tailscale-service", logID, lw.Logf)
+			// Alongside the log config: %ProgramData%\Tailscale\Logs for
+			// the service, or %LocalAppData%\Tailscale\Logs for a tailscaled
+			// run by a regular user. See LogsDir.
+			diskLogf := filelogger.New(filepath.Join(opts.Dir, "Logs"), "tailscale-service", logID, lw.Logf)
 			logOutput = logger.FuncWriter(diskLogf)
 		}
 	}
@@ -793,9 +796,18 @@ func (p *Policy) Shutdown(ctx context.Context) error {
 	return nil
 }
 
+// logDNSCache is the DNS cache shared by all logtail dialers, so new
+// connections to the log server don't each cost a DNS lookup, even on
+// systems without a caching resolver.
+var logDNSCache = &dnscache.Resolver{
+	Forward:     dnscache.Get().Forward, // use default cache's forwarder
+	UseLastGood: true,
+}
+
 // MakeDialFunc creates a net.Dialer.DialContext function specialized for use
 // by logtail.
 // It does the following:
+//   - Resolves hostnames using a process-wide DNS cache.
 //   - If DNS lookup fails, consults the bootstrap DNS list of Tailscale hostnames.
 //   - If TLS connection fails, try again using LetsEncrypt's built-in root certificate,
 //     for the benefit of older OS platforms which might not include it.
@@ -806,18 +818,24 @@ func MakeDialFunc(netMon *netmon.Monitor, logf logger.Logf) netx.DialFunc {
 	if netMon == nil {
 		netMon = netmon.NewStatic()
 	}
-	return func(ctx context.Context, netw, addr string) (net.Conn, error) {
-		return dialContext(ctx, netw, addr, netMon, logf)
-	}
-}
-
-func dialContext(ctx context.Context, netw, addr string, netMon *netmon.Monitor, logf logger.Logf) (net.Conn, error) {
 	nd := netns.FromDialer(logf, netMon, &net.Dialer{
 		Timeout:   30 * time.Second,
 		KeepAlive: netknob.PlatformTCPKeepAlive(),
 	}, false)
+	return makeDialFunc(nd.DialContext, netMon, logf)
+}
+
+// makeDialFunc is like [MakeDialFunc] but dials IP addresses using dial.
+func makeDialFunc(dial netx.DialFunc, netMon *netmon.Monitor, logf logger.Logf) netx.DialFunc {
+	cachedDial := dnscache.Dialer(dial, logDNSCache)
+	return func(ctx context.Context, netw, addr string) (net.Conn, error) {
+		return dialContext(ctx, netw, addr, dial, cachedDial, netMon, logf)
+	}
+}
+
+func dialContext(ctx context.Context, netw, addr string, dial, cachedDial netx.DialFunc, netMon *netmon.Monitor, logf logger.Logf) (net.Conn, error) {
 	t0 := time.Now()
-	c, err := nd.DialContext(ctx, netw, addr)
+	c, err := cachedDial(ctx, netw, addr)
 	d := time.Since(t0).Round(time.Millisecond)
 	if err == nil {
 		dialLog.Printf("dialed %q in %v", addr, d)
@@ -842,19 +860,7 @@ func dialContext(ctx context.Context, netw, addr string, netMon *netmon.Monitor,
 		}
 	}
 
-	// If we failed to dial, try again with bootstrap DNS.
-	logf("logtail: dial %q failed: %v (in %v), trying bootstrap...", addr, err, d)
-	dnsCache := &dnscache.Resolver{
-		Forward:     dnscache.Get().Forward, // use default cache's forwarder
-		UseLastGood: true,
-		// LookupIPFallback: dnsfallback.MakeLookupFunc(logf, netMon),
-	}
-	dialer := dnscache.Dialer(nd.DialContext, dnsCache)
-	c, err = dialer(ctx, netw, addr)
-	if err == nil {
-		logf("logtail: bootstrap dial succeeded")
-	}
-	return c, err
+	return nil, err
 }
 
 // Deprecated: Use [TransportOptions.New] instead.

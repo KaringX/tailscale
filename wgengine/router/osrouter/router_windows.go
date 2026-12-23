@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/sagernet/tailscale/health"
-	"github.com/sagernet/tailscale/net/dns"
 	"github.com/sagernet/tailscale/net/netmon"
 	"github.com/sagernet/tailscale/types/logger"
 	"github.com/sagernet/tailscale/util/backoff"
@@ -105,11 +104,6 @@ func (r *winRouter) Set(cfg *router.Config) error {
 	if err != nil {
 		r.logf("ConfigureInterface: %v", err)
 		return err
-	}
-
-	// Flush DNS on router config change to clear cached DNS entries (solves #1430)
-	if err := dns.Flush(); err != nil {
-		r.logf("flushdns error: %v", err)
 	}
 
 	return nil

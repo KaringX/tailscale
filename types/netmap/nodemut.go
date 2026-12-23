@@ -10,9 +10,7 @@ import (
 	"slices"
 	"sync"
 	"time"
-	time2 "time"
 
-	godownreflect "github.com/sagernet/tailscale/internal/godown/std/reflect"
 	"github.com/sagernet/tailscale/tailcfg"
 )
 
@@ -31,7 +29,7 @@ func (m mutatingNodeID) NodeIDBeingMutated() tailcfg.NodeID { return tailcfg.Nod
 // has changed its DERP home region.
 type NodeMutationDERPHome struct {
 	mutatingNodeID
-	DERPRegion int
+	DERPRegion tailcfg.DERPRegionID
 }
 
 func (m NodeMutationDERPHome) Apply(n *tailcfg.Node) {
@@ -56,7 +54,7 @@ type NodeMutationOnline struct {
 }
 
 func (m NodeMutationOnline) Apply(n *tailcfg.Node) {
-	n.Online = func() *bool { godownValue := m.Online; return &godownValue }()
+	n.Online = new(m.Online)
 }
 
 // NodeMutationLastSeen is a NodeMutation that says a node's LastSeen
@@ -67,7 +65,7 @@ type NodeMutationLastSeen struct {
 }
 
 func (m NodeMutationLastSeen) Apply(n *tailcfg.Node) {
-	n.LastSeen = func() *time2.Time { godownValue := m.LastSeen; return &godownValue }()
+	n.LastSeen = new(m.LastSeen)
 }
 
 // NodeMutationUpsert is a NodeMutation that says a peer's full Node value
@@ -101,7 +99,7 @@ func MakeNodeMutationRemove(nodeID tailcfg.NodeID) NodeMutationRemove {
 var peerChangeFields = sync.OnceValue(func() []reflect.StructField {
 	var fields []reflect.StructField
 	rt := reflect.TypeFor[tailcfg.PeerChange]()
-	for field := range godownreflect.TypeFields(rt) {
+	for field := range rt.Fields() {
 		fields = append(fields, field)
 	}
 	return fields

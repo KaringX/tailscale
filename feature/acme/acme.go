@@ -23,12 +23,13 @@ import (
 	"time"
 
 	"github.com/sagernet/tailscale/feature"
+	"github.com/sagernet/tailscale/feature/buildfeatures"
 	"github.com/sagernet/tailscale/health"
-	godownerrors "github.com/sagernet/tailscale/internal/godown/std/errors"
 	"github.com/sagernet/tailscale/ipn"
 	"github.com/sagernet/tailscale/ipn/ipnext"
 	"github.com/sagernet/tailscale/ipn/ipnlocal"
 	"github.com/sagernet/tailscale/syncs"
+	"github.com/sagernet/tailscale/tailcfg"
 	xacme "github.com/sagernet/tailscale/tempfork/acme"
 	"github.com/sagernet/tailscale/tsconst"
 	"github.com/sagernet/tailscale/types/logger"
@@ -41,16 +42,22 @@ import (
 const featureName = "acme"
 
 func init() {
-	feature.Register(featureName)
+	if !feature.Register(featureName) {
+		return
+	}
 	ipnext.RegisterExtension(featureName, newExtension)
 
 	ipnlocal.HookGetCertPEM.Set(getCertPEMHook)
 	ipnlocal.HookGetACMETLSALPNCert.Set(getACMETLSALPNCertHook)
 	ipnlocal.HookGetACMETLSALPNProto.Set(getACMETLSALPNProtoHook)
-	ipnlocal.HookUpdateCertRefreshLoop.Set(updateCertRefreshLoopHook)
+	if buildfeatures.HasServe {
+		// The refresh loop only renews certs for Serve's hostnames.
+		ipnlocal.HookUpdateCertRefreshLoop.Set(updateCertRefreshLoopHook)
+	}
 	ipnlocal.HookShutdownCertRefreshLoop.Set(shutdownCertRefreshLoopHook)
 	ipnlocal.HookConfigureCertsForTest.Set(configureCertsForTestHook)
 	ipnlocal.HookHandleC2NTLSCertStatus.Set(handleC2NTLSCertStatus)
+	ipnlocal.HookCertStatus.Set(certStatusHook)
 }
 
 // errNoExt is returned when a hook is invoked on a [*ipnlocal.LocalBackend]
@@ -84,10 +91,14 @@ type extension struct {
 	// accounts.
 	accountMu syncs.Mutex
 
-	// renewMu guards renewCertAt.
+	// renewMu guards renewCertAt and renewingCertDomains.
 	// Lock order: per-domain lock before renewMu.
 	renewMu     syncs.Mutex
 	renewCertAt map[string]time.Time // lazily initialized under renewMu
+
+	// renewingCertDomains tracks domains for which an async renewal is
+	// currently in flight.
+	renewingCertDomains set.Set[string]
 
 	// pendingACMETLSALPNCerts maps SNI names to short-lived ACME
 	// tls-alpn-01 challenge certificates while an ACME order is
@@ -197,7 +208,7 @@ func getCertPEMHook(ctx context.Context, b *ipnlocal.LocalBackend, domain string
 	}
 	pair, err := e.getCertPEMWithValidity(ctx, b, domain, minValidity)
 	if err != nil {
-		if ae, ok := godownerrors.AsType[*xacme.Error](err); ok {
+		if ae, ok := errors.AsType[*xacme.Error](err); ok {
 			if d, ok := xacme.RateLimit(ae); ok {
 				return nil, certRateLimitedError{retryAfter: d, underlying: err}
 			}
@@ -256,6 +267,14 @@ func handleC2NTLSCertStatus(b *ipnlocal.LocalBackend, w http.ResponseWriter, r *
 		return
 	}
 	e.handleC2NTLSCertStatus(b, w, r)
+}
+
+func certStatusHook(b *ipnlocal.LocalBackend, domain string) (*tailcfg.C2NTLSCertInfo, error) {
+	e, err := extFor(b)
+	if err != nil {
+		return nil, err
+	}
+	return e.certStatus(b, domain)
 }
 
 // ACME / cert metrics. These are package-level (process-wide) because

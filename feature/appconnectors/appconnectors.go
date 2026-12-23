@@ -8,11 +8,15 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/sagernet/tailscale/feature"
 	"github.com/sagernet/tailscale/ipn/ipnlocal"
 	"github.com/sagernet/tailscale/tailcfg"
 )
 
 func init() {
+	if !feature.Register("appconnectors") {
+		return
+	}
 	ipnlocal.RegisterC2N("GET /appconnector/routes", handleC2NAppConnectorDomainRoutesGet)
 }
 

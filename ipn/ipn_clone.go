@@ -12,6 +12,7 @@ import (
 
 	"github.com/sagernet/tailscale/drive"
 	"github.com/sagernet/tailscale/tailcfg"
+	"github.com/sagernet/tailscale/tailcfg/peercap"
 	"github.com/sagernet/tailscale/types/opt"
 	"github.com/sagernet/tailscale/types/persist"
 	"github.com/sagernet/tailscale/types/preftype"
@@ -64,7 +65,7 @@ func (src *Prefs) Clone() *Prefs {
 		}
 	}
 	if dst.RelayServerPort != nil {
-		dst.RelayServerPort = func() *uint16 { godownValue := *src.RelayServerPort; return &godownValue }()
+		dst.RelayServerPort = new(*src.RelayServerPort)
 	}
 	dst.RelayServerStaticEndpoints = append(src.RelayServerStaticEndpoints[:0:0], src.RelayServerStaticEndpoints...)
 	dst.Persist = src.Persist.Clone()
@@ -103,6 +104,7 @@ var _PrefsCloneNeedsRegeneration = Prefs(struct {
 	AppConnector               AppConnectorPrefs
 	PostureChecking            bool
 	NetfilterKind              string
+	Tailnet                    string
 	RemoteConfig               bool
 	DriveShares                []*drive.Share
 	RelayServerPort            *uint16
@@ -124,7 +126,7 @@ func (src *ServeConfig) Clone() *ServeConfig {
 			if v == nil {
 				dst.TCP[k] = nil
 			} else {
-				dst.TCP[k] = func() *TCPPortHandler { godownValue := *v; return &godownValue }()
+				dst.TCP[k] = new(*v)
 			}
 		}
 	}
@@ -186,7 +188,7 @@ func (src *ServiceConfig) Clone() *ServiceConfig {
 			if v == nil {
 				dst.TCP[k] = nil
 			} else {
-				dst.TCP[k] = func() *TCPPortHandler { godownValue := *v; return &godownValue }()
+				dst.TCP[k] = new(*v)
 			}
 		}
 	}
@@ -247,7 +249,7 @@ var _HTTPHandlerCloneNeedsRegeneration = HTTPHandler(struct {
 	Path          string
 	Proxy         string
 	Text          string
-	AcceptAppCaps []tailcfg.PeerCapability
+	AcceptAppCaps []peercap.Cap
 	Redirect      string
 }{})
 

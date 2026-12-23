@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	"github.com/google/nftables"
-	nftables2 "github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	"github.com/sagernet/tailscale/net/tsaddr"
 	"github.com/sagernet/tailscale/types/logger"
@@ -180,7 +179,7 @@ func (n *nftablesRunner) DNATNonTailscaleTraffic(tunname string, dst netip.Addr)
 		Table: nat,
 		Chain: preroutingCh,
 		Exprs: []expr.Any{
-			&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
+			&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
 			&expr.Cmp{
 				Op:       expr.CmpOpNeq,
 				Register: 1,
@@ -992,7 +991,7 @@ const (
 // via netfilter via nftables, as a last resort measure to detect that nftables
 // can be used. It cleans up the dummy chains after creation.
 func (n *nftablesRunner) createDummyPostroutingChains() (retErr error) {
-	polAccept := func() *nftables2.ChainPolicy { godownValue := nftables.ChainPolicyAccept; return &godownValue }()
+	polAccept := new(nftables.ChainPolicyAccept)
 	for _, table := range n.getTables() {
 		nat, err := createTableIfNotExist(n.conn, table.Proto, tsDummyTableName)
 		if err != nil {

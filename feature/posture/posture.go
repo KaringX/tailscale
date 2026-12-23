@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sagernet/tailscale/feature"
 	"github.com/sagernet/tailscale/health"
 	"github.com/sagernet/tailscale/ipn/ipnext"
 	"github.com/sagernet/tailscale/ipn/ipnlocal"
@@ -23,6 +24,9 @@ import (
 )
 
 func init() {
+	if !feature.Register("posture") {
+		return
+	}
 	ipnext.RegisterExtension("posture", newExtension)
 	ipnlocal.RegisterC2N("GET /posture/identity", handleC2NPostureIdentityGet)
 }

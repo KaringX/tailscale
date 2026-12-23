@@ -17,6 +17,7 @@ import (
 	"github.com/sagernet/tailscale/ipn/ipnext"
 	"github.com/sagernet/tailscale/net/captivedetection"
 	"github.com/sagernet/tailscale/syncs"
+	"github.com/sagernet/tailscale/tailcfg"
 	"github.com/sagernet/tailscale/types/logger"
 	"github.com/sagernet/tailscale/util/clientmetric"
 	"github.com/sagernet/tailscale/util/eventbus"
@@ -25,7 +26,9 @@ import (
 const featureName = "captiveportal"
 
 func init() {
-	feature.Register(featureName)
+	if !feature.Register(featureName) {
+		return
+	}
 	ipnext.RegisterExtension(featureName, newExtension)
 }
 
@@ -266,7 +269,7 @@ func (e *Extension) performCaptiveDetection(ctx context.Context) {
 
 	d := captivedetection.NewDetector(e.logf)
 	dm := e.host.NodeBackend().DERPMap()
-	preferredDERP := 0
+	var preferredDERP tailcfg.DERPRegionID
 	if mc, ok := e.sb.Sys().MagicSock.GetOK(); ok {
 		if report := mc.GetLastNetcheckReport(ctx); report != nil {
 			preferredDERP = report.PreferredDERP

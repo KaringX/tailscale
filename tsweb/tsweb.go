@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/sagernet/tailscale/envknob"
-	godownerrors "github.com/sagernet/tailscale/internal/godown/std/errors"
 	"github.com/sagernet/tailscale/metrics"
 	"github.com/sagernet/tailscale/net/tsaddr"
 	"github.com/sagernet/tailscale/tsweb/varz"
@@ -737,6 +736,13 @@ func (lg loggingResponseWriter) Flush() {
 	f.Flush()
 }
 
+// FlushError is the error-returning form of Flush that
+// [http.ResponseController.Flush] prefers, so handlers can see write
+// errors (such as an expired write deadline) that Flush would swallow.
+func (lg *loggingResponseWriter) FlushError() error {
+	return http.NewResponseController(lg.ResponseWriter).Flush()
+}
+
 func (lg *loggingResponseWriter) Unwrap() http.ResponseWriter {
 	return lg.ResponseWriter
 }
@@ -784,9 +790,9 @@ func (h errorHandler) handleError(w http.ResponseWriter, r *http.Request, lw *lo
 
 	// Extract a presentable, loggable error.
 	var hOK bool
-	hErr, hAsOK := godownerrors.AsType[HTTPError](err)
+	hErr, hAsOK := errors.AsType[HTTPError](err)
 	if !hAsOK {
-		if hs, ok := godownerrors.AsType[HTTPStatuser](err); ok {
+		if hs, ok := errors.AsType[HTTPStatuser](err); ok {
 			hErr = hs.HTTPStatus()
 			hAsOK = true
 		}

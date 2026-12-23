@@ -21,6 +21,7 @@ import (
 	"github.com/sagernet/tailscale/net/udprelay/status"
 	"github.com/sagernet/tailscale/syncs"
 	"github.com/sagernet/tailscale/tailcfg"
+	"github.com/sagernet/tailscale/tailcfg/nodecap"
 	"github.com/sagernet/tailscale/types/key"
 	"github.com/sagernet/tailscale/types/logger"
 	"github.com/sagernet/tailscale/types/views"
@@ -33,7 +34,9 @@ import (
 const featureName = "relayserver"
 
 func init() {
-	feature.Register(featureName)
+	if !feature.Register(featureName) {
+		return
+	}
 	ipnext.RegisterExtension(featureName, newExtension)
 	localapi.Register("debug-peer-relay-sessions", servePeerRelayDebugSessions)
 }
@@ -209,7 +212,7 @@ func (e *extension) handleRelayServerStaticAddrPortsLocked() {
 func (e *extension) selfNodeViewChanged(nodeView tailcfg.NodeView) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.hasNodeAttrDisableRelayServer = nodeView.HasCap(tailcfg.NodeAttrDisableRelayServer)
+	e.hasNodeAttrDisableRelayServer = nodeView.HasCap(nodecap.DisableRelayServer)
 	e.handleRelayServerLifetimeLocked()
 }
 
@@ -224,7 +227,7 @@ func (e *extension) profileStateChanged(_ ipn.LoginProfileView, prefs ipn.PrefsV
 		e.stopRelayServerLocked()
 		e.port = nil
 		if ok {
-			e.port = func() *uint16 { godownValue := newPort; return &godownValue }()
+			e.port = new(newPort)
 		}
 	}
 	e.handleRelayServerLifetimeLocked()
@@ -263,7 +266,7 @@ func (e *extension) serverStatus() status.ServerStatus {
 	if e.rs == nil {
 		return st
 	}
-	st.UDPPort = func() *uint16 { godownValue := *e.port; return &godownValue }()
+	st.UDPPort = new(*e.port)
 	st.Sessions = e.rs.GetSessions()
 	return st
 }

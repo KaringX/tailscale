@@ -11,8 +11,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-
-	godownreflect "github.com/sagernet/tailscale/internal/godown/std/reflect"
 )
 
 // MultiLabelMap is a struct-value-to-Var map variable that satisfies the
@@ -66,7 +64,7 @@ func LabelString(k any) string {
 	sb.WriteString("{")
 
 	first := true
-	for ft, fv := range godownreflect.ValueFields(rv) {
+	for ft, fv := range rv.Fields() {
 		if !first {
 			sb.WriteString(",")
 		}

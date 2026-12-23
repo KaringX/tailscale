@@ -18,8 +18,10 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/sagernet/tailscale/feature"
 	"github.com/sagernet/tailscale/ipn/ipnext"
 	"github.com/sagernet/tailscale/ipn/ipnlocal"
+	"github.com/sagernet/tailscale/ipn/localapi"
 	"github.com/sagernet/tailscale/net/routecheck"
 	"github.com/sagernet/tailscale/tailcfg"
 	"github.com/sagernet/tailscale/types/logger"
@@ -31,6 +33,9 @@ import (
 const featureName = "routecheck"
 
 func init() {
+	if !feature.Register(featureName) {
+		return
+	}
 	ipnext.RegisterExtension(featureName, func(logf logger.Logf, b ipnext.SafeBackend) (ipnext.Extension, error) {
 		return &Extension{
 			logf:    logger.WithPrefix(logf, featureName+": "),
@@ -39,6 +44,8 @@ func init() {
 	})
 
 	ipnlocal.HookRouteCheckReport.Set(routeCheckReport)
+	localapi.Register("routecheck", serveRouteCheck)
+	localapi.HookRouteCheckRefresh.Set(routeCheckRefresh)
 }
 
 // Extension implements the [ipnext.Extension] interface.

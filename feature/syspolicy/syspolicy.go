@@ -4,4 +4,11 @@
 // Package syspolicy provides an interface for system-wide policy management.
 package syspolicy
 
-import _ "github.com/sagernet/tailscale/util/syspolicy" // for its registration side effects
+import (
+	"github.com/sagernet/tailscale/feature"
+	_ "github.com/sagernet/tailscale/util/syspolicy" // for its registration side effects
+)
+
+func init() {
+	feature.Register("syspolicy")
+}

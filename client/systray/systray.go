@@ -32,6 +32,7 @@ import (
 	"github.com/sagernet/tailscale/ipn"
 	"github.com/sagernet/tailscale/ipn/ipnstate"
 	"github.com/sagernet/tailscale/tailcfg"
+	"github.com/sagernet/tailscale/tailcfg/nodecap"
 	"github.com/sagernet/tailscale/util/slicesx"
 	"github.com/sagernet/tailscale/util/stringsx"
 	"github.com/toqueteos/webbrowser"
@@ -56,13 +57,14 @@ func (menu *Menu) Run(client *local.Client) {
 	menu.lc = client
 	menu.updateState()
 
-	// exit cleanly on SIGINT and SIGTERM
+	// Stop the tray loop, which calls onExit to clean up background work.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(interrupt)
 	go func() {
-		interrupt := make(chan os.Signal, 1)
-		signal.Notify(interrupt, syscall.SIGINT, syscall.SIGTERM)
 		select {
 		case <-interrupt:
-			menu.onExit()
+			systray.Quit()
 		case <-menu.bgCtx.Done():
 		}
 	}()
@@ -512,21 +514,23 @@ func onClick(ctx context.Context, item *systray.MenuItem, fn func(ctx context.Co
 }
 
 // watchIPNBus subscribes to the tailscale event bus and sends state updates to chState.
-// This method does not return.
+// It returns when the menu exits.
 func (menu *Menu) watchIPNBus() {
 	for {
 		if err := menu.watchIPNBusInner(); err != nil {
-			log.Println(err)
 			if errors.Is(err, context.Canceled) {
-				// If the context got canceled, we will never be able to
-				// reconnect to IPN bus, so exit the process.
-				log.Fatalf("watchIPNBus: %v", err)
+				return
 			}
+			log.Println(err)
 		}
 		// If our watch connection breaks, wait a bit before reconnecting. No
 		// reason to spam the logs if e.g. tailscaled is restarting or goes
 		// down.
-		time.Sleep(3 * time.Second)
+		select {
+		case <-menu.bgCtx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
 	}
 }
 
@@ -539,7 +543,7 @@ func (menu *Menu) watchIPNBusInner() error {
 	for {
 		select {
 		case <-menu.bgCtx.Done():
-			return nil
+			return menu.bgCtx.Err()
 		default:
 			n, err := watcher.Next()
 			if err != nil {
@@ -624,7 +628,7 @@ func (menu *Menu) rebuildExitNodeMenu(ctx context.Context) {
 	setExitNodeOnClick(noExitNodeMenu, "")
 
 	// Show recommended exit node if available.
-	if status.Self.CapMap.Contains(tailcfg.NodeAttrSuggestExitNodeUI) {
+	if status.Self.CapMap.Contains(nodecap.SuggestExitNodeUI) {
 		sugg, err := menu.lc.SuggestExitNode(ctx)
 		if err == nil {
 			// Location is invalid for suggested exit nodes that have
@@ -844,6 +848,8 @@ func newMullvadPeers(status *ipnstate.Status) mullvadPeers {
 // onExit is called by the systray package when the menu is exiting.
 func (menu *Menu) onExit() {
 	log.Printf("exiting")
+	menu.mu.Lock()
+	defer menu.mu.Unlock()
 	if menu.bgCancel != nil {
 		menu.bgCancel()
 	}

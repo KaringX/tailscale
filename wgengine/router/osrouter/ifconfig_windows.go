@@ -97,7 +97,7 @@ func monitorDefaultRoutes(tun windowsTunDevice) (*winipcfg.RouteChangeCallback, 
 		return nil, err
 	}
 	cb, err := winipcfg.RegisterRouteChangeCallback(func(notificationType winipcfg.MibNotificationType, route *winipcfg.MibIPforwardRow2) {
-		// fmt.Printf("MonitorDefaultRoutes: changed: %v\n", route.DestinationPrefix)
+		//fmt.Printf("MonitorDefaultRoutes: changed: %v\n", route.DestinationPrefix)
 		if route.DestinationPrefix.PrefixLength == 0 {
 			_ = doIt()
 		}
@@ -396,7 +396,11 @@ func configureInterface(cfg *router.Config, tun windowsTunDevice, ht *health.Tra
 		case route.IsSingleIP() && (destAddr == gateway || tsaddr.IsTailscaleIP(destAddr)):
 			// add an on-link route if the destination
 			// is the nexthop itself or a single Tailscale IP.
-			gateway = localAddr
+			if route.Addr().Is4() {
+				gateway = netip.IPv4Unspecified()
+			} else {
+				gateway = netip.IPv6Unspecified()
+			}
 		}
 
 		r := &routeData{
