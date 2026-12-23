@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 // TODO(#8502): add support for more architectures
@@ -8,6 +8,7 @@ package linuxfw
 
 import (
 	"cmp"
+	"encoding/binary"
 	"fmt"
 	"sort"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	"github.com/google/nftables/xt"
-	"github.com/josharian/native"
 	"github.com/sagernet/tailscale/types/logger"
 	"golang.org/x/sys/unix"
 )
@@ -103,6 +103,10 @@ func DebugNetfilter(logf logger.Logf) error {
 	return nil
 }
 
+func init() {
+	hookDetectNetfilter.Set(detectNetfilter)
+}
+
 // detectNetfilter returns the number of nftables rules present in the system.
 func detectNetfilter() (int, error) {
 	// Frist try creating a dummy postrouting chain. Emperically, we have
@@ -163,8 +167,8 @@ func printMatchInfo(name string, info xt.InfoAny) string {
 	var handled bool = true
 	switch v := info.(type) {
 	// TODO(andrew): we should support these common types
-	//case *xt.ConntrackMtinfo3:
-	//case *xt.ConntrackMtinfo2:
+	// case *xt.ConntrackMtinfo3:
+	// case *xt.ConntrackMtinfo2:
 	case *xt.Tcp:
 		fmt.Fprintf(&sb, "Src:%s Dst:%s", formatPortRange(v.SrcPorts), formatPortRange(v.DstPorts))
 		if v.Option != 0 {
@@ -235,8 +239,8 @@ func printMatchInfo(name string, info xt.InfoAny) string {
 			break
 		}
 
-		pkttype := int(native.Endian.Uint32(data[0:4]))
-		invert := int(native.Endian.Uint32(data[4:8]))
+		pkttype := int(binary.NativeEndian.Uint32(data[0:4]))
+		invert := int(binary.NativeEndian.Uint32(data[4:8]))
 		var invertPrefix string
 		if invert != 0 {
 			invertPrefix = "!"

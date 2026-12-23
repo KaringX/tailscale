@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 //go:build !windows
@@ -12,8 +12,10 @@ import (
 	"runtime"
 )
 
-const regBase = ``
-const regPolicyBase = ``
+const (
+	regBase       = ``
+	regPolicyBase = ``
+)
 
 var ErrNoValue = errors.New("no value because registry is unavailable on this OS")
 

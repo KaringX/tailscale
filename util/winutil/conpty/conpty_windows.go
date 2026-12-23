@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package conpty implements support for Windows pseudo-consoles.
@@ -15,11 +15,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var (
-	// ErrUnsupported is returned by NewPseudoConsole if the current Windows
-	// build does not support this package's API.
-	ErrUnsupported = errors.New("conpty unsupported on this version of Windows")
-)
+// ErrUnsupported is returned by NewPseudoConsole if the current Windows
+// build does not support this package's API.
+var ErrUnsupported = errors.New("conpty unsupported on this version of Windows")
 
 // PseudoConsole encapsulates a Windows pseudo-console. Use NewPseudoConsole
 // to create a new instance.

@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 package packet
@@ -8,8 +8,11 @@ import (
 	"math"
 )
 
-const tcpHeaderLength = 20
-const sctpHeaderLength = 12
+const (
+	igmpHeaderLength = 8
+	tcpHeaderLength  = 20
+	sctpHeaderLength = 12
+)
 
 // maxPacketLength is the largest length that all headers support.
 // IPv4 headers using uint16 for this forces an upper bound of 64KB.
@@ -44,7 +47,7 @@ type HeaderChecksummer interface {
 	Header
 
 	// WriteCheck writes the correct checksum into buf, which should
-	// be be the already-marshalled header and payload.
+	// be the already-marshalled header and payload.
 	WriteChecksum(buf []byte)
 }
 

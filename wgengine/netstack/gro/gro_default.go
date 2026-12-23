@@ -1,7 +1,7 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
-//go:build !ios
+//go:build !ios && !ts_omit_gro
 
 package gro
 
@@ -13,9 +13,7 @@ import (
 	"github.com/sagernet/tailscale/net/packet"
 )
 
-var (
-	groPool sync.Pool
-)
+var groPool sync.Pool
 
 func init() {
 	groPool.New = func() any {

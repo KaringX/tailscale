@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 //go:build !android
@@ -20,6 +20,7 @@ import (
 
 	"github.com/jsimonetti/rtnetlink"
 	"github.com/mdlayher/netlink"
+	"github.com/sagernet/tailscale/feature/buildfeatures"
 	"github.com/sagernet/tailscale/net/netaddr"
 	"github.com/sagernet/tailscale/util/lineiter"
 	"go4.org/mem"
@@ -41,6 +42,9 @@ ens18   00000000        0100000A        0003    0       0       0       00000000
 ens18   0000000A        00000000        0001    0       0       0       0000FFFF        0       0       0
 */
 func likelyHomeRouterIPLinux() (ret netip.Addr, myIP netip.Addr, ok bool) {
+	if !buildfeatures.HasPortMapper {
+		return
+	}
 	if procNetRouteErr.Load() {
 		// If we failed to read /proc/net/route previously, don't keep trying.
 		return ret, myIP, false
@@ -186,8 +190,10 @@ func defaultRouteFromNetlink() (d DefaultRouteDetails, err error) {
 	return d, errNoDefaultRoute
 }
 
-var zeroRouteBytes = []byte("00000000")
-var procNetRoutePath = "/proc/net/route"
+var (
+	zeroRouteBytes   = []byte("00000000")
+	procNetRoutePath = "/proc/net/route"
+)
 
 // maxProcNetRouteRead is the max number of lines to read from
 // /proc/net/route looking for a default route.

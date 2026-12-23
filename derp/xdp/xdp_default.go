@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 //go:build !linux
@@ -12,8 +12,7 @@ import (
 )
 
 // STUNServer is unimplemented on these platforms, see xdp_linux.go.
-type STUNServer struct {
-}
+type STUNServer struct{}
 
 func NewSTUNServer(config *STUNServerConfig, opts ...STUNServerOption) (*STUNServer, error) {
 	return nil, errors.New("unimplemented on this GOOS")

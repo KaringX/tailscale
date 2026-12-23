@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package controlbase implements the base transport of the Tailscale
@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sagernet/tailscale/syncs"
 	"github.com/sagernet/tailscale/types/key"
 	"golang.org/x/crypto/blake2s"
 	chp "golang.org/x/crypto/chacha20poly1305"
@@ -48,7 +49,7 @@ type Conn struct {
 
 // rxState is all the Conn state that Read uses.
 type rxState struct {
-	sync.Mutex
+	syncs.Mutex
 	cipher    cipher.AEAD
 	nonce     nonce
 	buf       *maxMsgBuffer   // or nil when reads exhausted
@@ -374,6 +375,7 @@ type errReadTooBig struct {
 func (e errReadTooBig) Error() string {
 	return fmt.Sprintf("requested read of %d bytes exceeds max allowed Noise frame size", e.requested)
 }
+
 func (e errReadTooBig) Temporary() bool {
 	// permanent error because this error only occurs when our peer
 	// sends us a frame so large we're unwilling to ever decode it.

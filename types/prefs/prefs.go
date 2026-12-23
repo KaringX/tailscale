@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package prefs contains types and functions to work with arbitrary
@@ -21,16 +21,16 @@ package prefs
 import (
 	"errors"
 
-	jsonv2 "github.com/go-json-experiment/json"
-	"github.com/go-json-experiment/json/jsontext"
+	jsonv2 "github.com/sagernet/tailscale/internal/godown/github.com/go-json-experiment/json"
+	"github.com/sagernet/tailscale/internal/godown/github.com/go-json-experiment/json/jsontext"
 	"github.com/sagernet/tailscale/types/opt"
 )
 
 var (
 	// ErrManaged is the error returned when attempting to modify a managed preference.
 	ErrManaged = errors.New("cannot modify a managed preference")
-	// ErrReadOnly is the error returned when attempting to modify a readonly preference.
-	ErrReadOnly = errors.New("cannot modify a readonly preference")
+	// ErrReadOnly is the error returned when attempting to modify a read-only preference.
+	ErrReadOnly = errors.New("cannot modify a read-only preference")
 )
 
 // metadata holds type-agnostic preference metadata.
@@ -52,7 +52,15 @@ type serializable[T any] struct {
 	// when the preference has not been configured.
 	Default T `json:",omitzero"`
 	// Metadata is any additional type-agnostic preference metadata to be serialized.
-	Metadata metadata `json:",inline"`
+	//
+	// The `inline` tag option was renamed to `embed` in Go 1.27's
+	// encoding/json/v2, but the pinned go-json-experiment module
+	// (used on older Go versions) only knows `inline`. Each
+	// implementation ignores the option it doesn't know, so specify
+	// both until we require Go 1.27 and drop `inline`.
+	//
+	//lint:ignore SA5008 staticcheck doesn't know Go 1.27's `embed` option yet
+	Metadata metadata `json:",inline,embed"`
 }
 
 // preference is an embeddable type that provides a common implementation for
@@ -158,22 +166,33 @@ func (p *preference[T]) SetReadOnly(readonly bool) {
 	p.s.Metadata.ReadOnly = readonly
 }
 
-// MarshalJSONV2 implements [jsonv2.MarshalerV2].
-func (p preference[T]) MarshalJSONV2(out *jsontext.Encoder, opts jsonv2.Options) error {
-	return jsonv2.MarshalEncode(out, &p.s, opts)
+var (
+	_ jsonv2.MarshalerTo     = (*preference[struct{}])(nil)
+	_ jsonv2.UnmarshalerFrom = (*preference[struct{}])(nil)
+)
+
+// MarshalJSONTo implements [jsonv2.MarshalerTo].
+func (p preference[T]) MarshalJSONTo(out *jsontext.Encoder) error {
+	// Pin v2 semantics so the wire format (notably the handling of
+	// the `inline` and `omitzero` tag options in [serializable])
+	// stays the same even when this method is reached via
+	// encoding/json v1, which as of Go 1.27 dispatches here with v1
+	// options that would otherwise leak into this call.
+	return jsonv2.MarshalEncode(out, &p.s, jsonv2.DefaultOptionsV2())
 }
 
-// UnmarshalJSONV2 implements [jsonv2.UnmarshalerV2].
-func (p *preference[T]) UnmarshalJSONV2(in *jsontext.Decoder, opts jsonv2.Options) error {
-	return jsonv2.UnmarshalDecode(in, &p.s, opts)
+// UnmarshalJSONFrom implements [jsonv2.UnmarshalerFrom].
+func (p *preference[T]) UnmarshalJSONFrom(in *jsontext.Decoder) error {
+	// Pin v2 semantics; see MarshalJSONTo.
+	return jsonv2.UnmarshalDecode(in, &p.s, jsonv2.DefaultOptionsV2())
 }
 
 // MarshalJSON implements [json.Marshaler].
 func (p preference[T]) MarshalJSON() ([]byte, error) {
-	return jsonv2.Marshal(p) // uses MarshalJSONV2
+	return jsonv2.Marshal(p) // uses MarshalJSONTo
 }
 
 // UnmarshalJSON implements [json.Unmarshaler].
 func (p *preference[T]) UnmarshalJSON(b []byte) error {
-	return jsonv2.Unmarshal(b, p) // uses UnmarshalJSONV2
+	return jsonv2.Unmarshal(b, p) // uses UnmarshalJSONFrom
 }

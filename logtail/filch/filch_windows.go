@@ -1,5 +1,7 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
+
+//go:build !ts_omit_logtail && windows
 
 package filch
 
@@ -9,8 +11,12 @@ import (
 	"syscall"
 )
 
-var kernel32 = syscall.MustLoadDLL("kernel32.dll")
-var procSetStdHandle = kernel32.MustFindProc("SetStdHandle")
+const replaceStderrSupportedForTest = true
+
+var (
+	kernel32         = syscall.MustLoadDLL("kernel32.dll")
+	procSetStdHandle = kernel32.MustFindProc("SetStdHandle")
+)
 
 func setStdHandle(stdHandle int32, handle syscall.Handle) error {
 	r, _, e := syscall.Syscall(procSetStdHandle.Addr(), 2, uintptr(stdHandle), uintptr(handle), 0)

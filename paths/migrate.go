@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 package paths
@@ -39,7 +39,7 @@ func TryConfigFileMigration(logf logger.Logf, oldFile, newFile string) string {
 		return oldFile
 	}
 
-	err = os.WriteFile(newFile, contents, 0600)
+	err = os.WriteFile(newFile, contents, 0o600)
 	if err != nil {
 		removeErr := os.Remove(newFile)
 		if removeErr != nil {

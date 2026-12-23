@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package flagtype defines flag.Value types.
@@ -26,6 +26,7 @@ func (p portValue) String() string {
 	}
 	return fmt.Sprint(*p.n)
 }
+
 func (p portValue) Set(v string) error {
 	if v == "" {
 		return errors.New("can't be the empty string")

@@ -26,13 +26,12 @@ fix: \$NEW_IMPORT
 EOF
 )
 
-
 sg scan --inline-rules "$rules" -U
 
 sed -i "s|module $OLD_MODULE_NAME|module $NEW_MODULE_NAME|" go.mod
 
 go mod tidy
 
-gci write $(git --no-pager diff --name-only)
+./reformat.sh
 
 git commit -m "Rename module" -a

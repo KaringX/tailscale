@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 //go:build !windows && !wasm && !plan9 && !tamago
@@ -21,8 +21,11 @@ func init() {
 }
 
 func statePath() string {
+	if runtime.GOOS == "linux" && distro.Get() == distro.JetKVM {
+		return "/userdata/tailscale/var/tailscaled.state"
+	}
 	switch runtime.GOOS {
-	case "linux":
+	case "linux", "illumos", "solaris":
 		return "/var/lib/tailscale/tailscaled.state"
 	case "freebsd", "openbsd":
 		return "/var/db/tailscale/tailscaled.state"
@@ -79,7 +82,7 @@ func ensureStateDirPermsUnix(dir string) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("expected %q to be a directory; is %v", dir, fi.Mode())
 	}
-	const perm = 0700
+	const perm = 0o700
 	if fi.Mode().Perm() == perm {
 		// Already correct.
 		return nil

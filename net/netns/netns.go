@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package netns contains the common code for using the Go net package
@@ -17,14 +17,49 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"runtime"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/sagernet/tailscale/net/netknob"
 	"github.com/sagernet/tailscale/net/netmon"
 	"github.com/sagernet/tailscale/types/logger"
+	"github.com/sagernet/tailscale/types/nettype"
 )
 
 var disabled atomic.Bool
+
+var controlOverride atomic.Pointer[func(network, address string, c syscall.RawConn) error]
+
+// SetControlFunc sets a custom control function that overrides the
+// platform-specific socket control (SO_MARK, SO_BINDTODEVICE, etc.)
+// for both Listener and FromDialer paths.
+// Pass nil to restore the default platform behavior.
+func SetControlFunc(f func(network, address string, c syscall.RawConn) error) {
+	if f != nil {
+		controlOverride.Store(&f)
+	} else {
+		controlOverride.Store(nil)
+	}
+}
+
+var listenPacketOverride atomic.Pointer[func(ctx context.Context, network, address string) (nettype.PacketConn, error)]
+
+func SetListenPacketFunc(listenPacketFunc func(ctx context.Context, network, address string) (nettype.PacketConn, error)) {
+	if listenPacketFunc != nil {
+		listenPacketOverride.Store(&listenPacketFunc)
+	} else {
+		listenPacketOverride.Store(nil)
+	}
+}
+
+func ListenPacketFunc() func(ctx context.Context, network, address string) (nettype.PacketConn, error) {
+	listenPacketFunc := listenPacketOverride.Load()
+	if listenPacketFunc != nil {
+		return *listenPacketFunc
+	}
+	return nil
+}
 
 // SetEnabled enables or disables netns for the process.
 // It defaults to being enabled.
@@ -39,18 +74,48 @@ var bindToInterfaceByRoute atomic.Bool
 // setting the TS_BIND_TO_INTERFACE_BY_ROUTE.
 //
 // Currently, this only changes the behaviour on macOS and Windows.
-func SetBindToInterfaceByRoute(v bool) {
-	bindToInterfaceByRoute.Store(v)
+func SetBindToInterfaceByRoute(logf logger.Logf, v bool) {
+	if bindToInterfaceByRoute.Swap(v) != v {
+		logf("netns: bindToInterfaceByRoute changed to %v", v)
+	}
+}
+
+// When true, disableAndroidBindToActiveNetwork skips binding sockets to the currently
+// active network on Android.
+var disableAndroidBindToActiveNetwork atomic.Bool
+
+// SetDisableAndroidBindToActiveNetwork disables the default behavior of binding
+// sockets to the currently active network on Android.
+func SetDisableAndroidBindToActiveNetwork(logf logger.Logf, v bool) {
+	if runtime.GOOS == "android" && disableAndroidBindToActiveNetwork.Swap(v) != v {
+		logf("netns: disableAndroidBindToActiveNetwork changed to %v", v)
+	}
 }
 
 var disableBindConnToInterface atomic.Bool
 
 // SetDisableBindConnToInterface disables the (normal) behavior of binding
-// connections to the default network interface.
+// connections to the default network interface on Darwin nodes.
 //
-// Currently, this only has an effect on Darwin.
-func SetDisableBindConnToInterface(v bool) {
-	disableBindConnToInterface.Store(v)
+// Unless you intended to disable this for tailscaled on macos (which is likely
+// to break things), you probably wanted to set
+// SetDisableBindConnToInterfaceAppleExt which will disable explicit interface
+// binding only when tailscaled is running inside a network extension process.
+func SetDisableBindConnToInterface(logf logger.Logf, v bool) {
+	if disableBindConnToInterface.Swap(v) != v {
+		logf("netns: disableBindConnToInterface changed to %v", v)
+	}
+}
+
+var disableBindConnToInterfaceAppleExt atomic.Bool
+
+// SetDisableBindConnToInterfaceAppleExt disables the (normal) behavior of binding
+// connections to the default network interface but only on Apple clients where
+// tailscaled is running inside a network extension.
+func SetDisableBindConnToInterfaceAppleExt(logf logger.Logf, v bool) {
+	if runtime.GOOS == "darwin" && disableBindConnToInterfaceAppleExt.Swap(v) != v {
+		logf("netns: disableBindConnToInterfaceAppleExt changed to %v", v)
+	}
 }
 
 // Listener returns a new net.Listener with its Control hook func
@@ -62,6 +127,9 @@ func Listener(logf logger.Logf, netMon *netmon.Monitor) *net.ListenConfig {
 	}
 	if disabled.Load() {
 		return new(net.ListenConfig)
+	}
+	if f := controlOverride.Load(); f != nil {
+		return &net.ListenConfig{Control: *f}
 	}
 	return &net.ListenConfig{Control: control(logf, netMon)}
 }
@@ -76,24 +144,37 @@ func NewDialer(logf logger.Logf, netMon *netmon.Monitor) Dialer {
 	}
 	return FromDialer(logf, netMon, &net.Dialer{
 		KeepAlive: netknob.PlatformTCPKeepAlive(),
-	})
+	}, false)
+}
+
+func NewDialerAlwaysDirect(logf logger.Logf, netMon *netmon.Monitor) Dialer {
+	if netMon == nil {
+		panic("netns.NewDialer called with nil netMon")
+	}
+	return FromDialer(logf, netMon, &net.Dialer{
+		KeepAlive: netknob.PlatformTCPKeepAlive(),
+	}, true)
 }
 
 // FromDialer returns sets d.Control as necessary to run in a logical
 // network namespace that doesn't route back into Tailscale. It also
 // handles using a SOCKS if configured in the environment with
 // ALL_PROXY.
-func FromDialer(logf logger.Logf, netMon *netmon.Monitor, d *net.Dialer) Dialer {
+func FromDialer(logf logger.Logf, netMon *netmon.Monitor, d *net.Dialer, ad bool) Dialer {
 	if netMon == nil {
 		panic("netns.FromDialer called with nil netMon")
 	}
-	if dialer := netMon.Dialer(); dialer != nil {
+	if dialer := netMon.Dialer(); dialer != nil && !ad {
 		return dialerWrapper{dialer}
 	}
 	if disabled.Load() {
 		return d
 	}
-	d.Control = control(logf, netMon)
+	if f := controlOverride.Load(); f != nil {
+		d.Control = *f
+	} else {
+		d.Control = control(logf, netMon)
+	}
 	if wrapDialer != nil {
 		return wrapDialer(d)
 	}

@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 package osdiag
@@ -21,9 +21,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-var (
-	errUnexpectedResult = errors.New("API call returned an unexpected value")
-)
+var errUnexpectedResult = errors.New("API call returned an unexpected value")
 
 const (
 	maxBinaryValueLen  = 128   // we'll truncate any binary values longer than this
@@ -352,7 +350,7 @@ const (
 )
 
 // Note that wsaProtocolInfo needs to be identical to windows.WSAProtocolInfo;
-// the purpose of this type is to have the ability to use it as a reciever in
+// the purpose of this type is to have the ability to use it as a receiver in
 // the path and categoryFlags funcs defined below.
 type wsaProtocolInfo windows.WSAProtocolInfo
 
@@ -489,15 +487,15 @@ type providerKey struct {
 }
 
 var providerKeys = []providerKey{
-	providerKey{
+	{
 		wsc.WSC_SECURITY_PROVIDER_ANTIVIRUS,
 		"av",
 	},
-	providerKey{
+	{
 		wsc.WSC_SECURITY_PROVIDER_ANTISPYWARE,
 		"antispy",
 	},
-	providerKey{
+	{
 		wsc.WSC_SECURITY_PROVIDER_FIREWALL,
 		"firewall",
 	},

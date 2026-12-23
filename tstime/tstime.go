@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package tstime defines Tailscale-specific time utilities.
@@ -6,6 +6,7 @@ package tstime
 
 import (
 	"context"
+	"encoding"
 	"strconv"
 	"strings"
 	"time"
@@ -73,6 +74,7 @@ func (c DefaultClock) Now() time.Time {
 	}
 	return c.Clock.Now()
 }
+
 func (c DefaultClock) NewTimer(d time.Duration) (TimerController, <-chan time.Time) {
 	if c.Clock == nil {
 		t := time.NewTimer(d)
@@ -80,6 +82,7 @@ func (c DefaultClock) NewTimer(d time.Duration) (TimerController, <-chan time.Ti
 	}
 	return c.Clock.NewTimer(d)
 }
+
 func (c DefaultClock) NewTicker(d time.Duration) (TickerController, <-chan time.Time) {
 	if c.Clock == nil {
 		t := time.NewTicker(d)
@@ -87,12 +90,14 @@ func (c DefaultClock) NewTicker(d time.Duration) (TickerController, <-chan time.
 	}
 	return c.Clock.NewTicker(d)
 }
+
 func (c DefaultClock) AfterFunc(d time.Duration, f func()) TimerController {
 	if c.Clock == nil {
 		return time.AfterFunc(d, f)
 	}
 	return c.Clock.AfterFunc(d, f)
 }
+
 func (c DefaultClock) Since(t time.Time) time.Duration {
 	if c.Clock == nil {
 		return time.Since(t)
@@ -182,4 +187,41 @@ func (StdClock) AfterFunc(d time.Duration, f func()) TimerController {
 // Since calls time.Since.
 func (StdClock) Since(t time.Time) time.Duration {
 	return time.Since(t)
+}
+
+// GoDuration is a [time.Duration] but JSON serializes with [time.Duration.String].
+//
+// Note that this format is specific to Go and non-standard,
+// but excels in being most humanly readable compared to alternatives.
+// The wider industry still lacks consensus for the representation
+// of a time duration in humanly-readable text.
+// See https://go.dev/issue/71631 for more discussion.
+//
+// Regardless of how the industry evolves into the future,
+// this type explicitly uses the Go format.
+type GoDuration struct{ time.Duration }
+
+var (
+	_ encoding.TextAppender    = (*GoDuration)(nil)
+	_ encoding.TextMarshaler   = (*GoDuration)(nil)
+	_ encoding.TextUnmarshaler = (*GoDuration)(nil)
+)
+
+func (d GoDuration) AppendText(b []byte) ([]byte, error) {
+	// The String method is inlineable (see https://go.dev/cl/520602),
+	// so this may not allocate since the string does not escape.
+	return append(b, d.String()...), nil
+}
+
+func (d GoDuration) MarshalText() ([]byte, error) {
+	return []byte(d.String()), nil
+}
+
+func (d *GoDuration) UnmarshalText(b []byte) error {
+	d2, err := time.ParseDuration(string(b))
+	if err != nil {
+		return err
+	}
+	d.Duration = d2
+	return nil
 }

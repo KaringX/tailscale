@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Copyright 2009 The Go Authors. All rights reserved.
@@ -9,7 +9,6 @@ package rands
 
 import (
 	"math/bits"
-
 	randv2 "math/rand/v2"
 )
 

@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 package dnscache
@@ -139,9 +139,7 @@ func (c *MessageCache) ReplyFromCache(w io.Writer, dnsQueryMessage []byte) error
 	return err
 }
 
-var (
-	errNotCacheable = errors.New("question not cacheable")
-)
+var errNotCacheable = errors.New("question not cacheable")
 
 // AddCacheEntry adds a cache entry to the cache.
 // It returns an error if the entry could not be cached.

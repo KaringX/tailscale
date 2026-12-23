@@ -1,4 +1,4 @@
-// Copyright (c) Tailscale Inc & AUTHORS
+// Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package jsondb provides a trivial "database": a Go object saved to
@@ -53,5 +53,5 @@ func (db *DB[T]) Save() error {
 		return err
 	}
 
-	return atomicfile.WriteFile(db.path, bs, 0600)
+	return atomicfile.WriteFile(db.path, bs, 0o600)
 }
